@@ -78,6 +78,21 @@ final class FlckdRouteProvider: CustomRouteProvider, Sendable {
             let corridor = Self.corridorBounds(from: origin, to: destination)
             let corridorCameras = await cameras(corridor)
 
+            let heading = userLocation.courseOverGround.map { Double($0.degrees) }
+            #if DEBUG
+            // Ferrostar only asks this provider for reroutes; record each one
+            // so a field report of a reroute past cameras has evidence.
+            let plan = try await routing.timedRouteWithProgressiveAvoidance(
+                from: origin,
+                to: destination,
+                cameras: corridorCameras,
+                useFOV: options.useFOV,
+                costing: options.costing,
+                level: options.avoidanceLevel,
+                heading: heading,
+                trigger: .reroute
+            )
+            #else
             let plan = try await routing.routeWithProgressiveAvoidance(
                 from: origin,
                 to: destination,
@@ -85,8 +100,9 @@ final class FlckdRouteProvider: CustomRouteProvider, Sendable {
                 useFOV: options.useFOV,
                 costing: options.costing,
                 level: options.avoidanceLevel,
-                heading: userLocation.courseOverGround.map { Double($0.degrees) }
+                heading: heading
             )
+            #endif
             let response = try await routing.navigationResponse(for: plan, useMetric: options.useMetric)
             guard let chosen = Self.select(try Self.routes(fromOSRM: response), for: plan) else {
                 throw NavigationError.noRouteInResponse

@@ -27,6 +27,8 @@ struct RoutePlanSample: Codable, Identifiable, Sendable {
         case auto
         /// A synthetic pair from the stationary sweep.
         case sweep
+        /// A guidance reroute requested by Ferrostar after the car left the route.
+        case reroute
     }
 
     let id: UUID
@@ -85,6 +87,19 @@ struct RoutePlanSample: Codable, Identifiable, Sendable {
     /// Nil on success; the `RoutingError` case name on failure.
     let failure: String?
 
+    // MARK: How the winning route was found (optional: older session lines lack them)
+
+    /// The relaxation step that produced the winner, e.g. "baseline",
+    /// "r=35 unfence=0 snap=0" or "r=35 unfence=1600 snap=120 refenced".
+    var winningStep: String? = nil
+    /// Cameras left unfenced near the endpoints for the winning attempt.
+    var unfencedCameras: Int? = nil
+    /// Greedy re-fencing calls still unused when planning finished; 0 means
+    /// the budget ran out and some unfenced cameras were never retried.
+    var refinementBudgetLeft: Int? = nil
+    /// Whether the origin carried the car's heading (true for reroutes).
+    var headingUsed: Bool? = nil
+
     var succeeded: Bool { failure == nil }
 
     /// Metres covered while the plan was being computed. The honest measure
@@ -124,6 +139,9 @@ final class RoutePlanAccumulator {
     var corridorCameras: Int = 0
     var fencedCameras: Int = 0
     var regionBytes: Int64?
+    var winningStep: String?
+    var unfencedCameras: Int?
+    var refinementBudgetLeft: Int?
 
     func addEngineCall(_ timing: EngineTiming, isRefinement: Bool = false) {
         engineCalls += 1

@@ -182,7 +182,11 @@ actor ValhallaRoutingService {
                 speedMps: speedMps,
                 regionBytes: metrics.regionBytes,
                 thermalState: ProcessInfo.processInfo.thermalState.exportName,
-                failure: failure
+                failure: failure,
+                winningStep: metrics.winningStep,
+                unfencedCameras: metrics.unfencedCameras,
+                refinementBudgetLeft: metrics.refinementBudgetLeft,
+                headingUsed: heading != nil
             )
             await MainActor.run { RoutingMetricsStore.shared.record(sample) }
         }
@@ -292,15 +296,15 @@ actor ValhallaRoutingService {
         // Each entry keeps the request that produced it and its position in
         // that request's candidate list, so guidance can re-issue the winning
         // request in OSRM format and find the same route again.
-        var pool: [(route: ValhallaRoute, exposure: Int, requestJSON: Data, candidateIndex: Int)] = []
-        func admit(_ attempt: (routes: [ValhallaRoute], requestJSON: Data), tag: String) {
+        var pool: [(route: ValhallaRoute, exposure: Int, requestJSON: Data, candidateIndex: Int, step: String, unfenced: Int)] = []
+        func admit(_ attempt: (routes: [ValhallaRoute], requestJSON: Data), tag: String, unfenced: Int = 0) {
             #if DEBUG
             let scoringWatch = Stopwatch()
             defer { activeMetrics?.addScoring(scoringWatch.elapsedMs, candidates: attempt.routes.count) }
             #endif
             for (index, candidate) in attempt.routes.enumerated() {
                 let exposed = exposedCameraIDs(route: candidate, cameras: corridorCameras, radiusMeters: Self.scoringRadiusMeters, useFOV: useFOV)
-                pool.append((candidate, exposed.count, attempt.requestJSON, index))
+                pool.append((candidate, exposed.count, attempt.requestJSON, index, tag, unfenced))
                 Self.log.info("plan \(tag, privacy: .public): \(Int(candidate.timeSeconds))s \(candidate.distanceKm, format: .fixed(precision: 1))km exposure=\(exposed.count) ids=\(exposed.sorted().map(String.init).joined(separator: ","), privacy: .public)")
             }
         }
@@ -328,7 +332,7 @@ actor ValhallaRoutingService {
                     Self.log.error("plan r=\(Int(radius)) unfence=\(Int(unfence)) snap=\(Int(snap)): \(error.localizedDescription, privacy: .public)")
                     break rungLoop // engine-level failure; stop probing
                 }
-                admit(attempt, tag: "r=\(Int(radius)) unfence=\(Int(unfence)) snap=\(Int(snap)) fenced=\(subset.count)")
+                admit(attempt, tag: "r=\(Int(radius)) unfence=\(Int(unfence)) snap=\(Int(snap)) fenced=\(subset.count)", unfenced: ring.count)
 
                 // Greedy re-fencing. The ring unfence made the request
                 // feasible by dropping every camera near an endpoint, which
@@ -357,7 +361,7 @@ actor ValhallaRoutingService {
                         do {
                             let refined = try await routeCandidates(from: start, to: end, avoiding: trial, useFOV: useFOV, costing: costing, level: level, radiusOverride: radius, snapRadiusMeters: snap, heading: heading, isRefinement: true)
                             unfenced.removeValue(forKey: target.id)
-                            admit(refined, tag: "r=\(Int(radius)) unfence=\(Int(unfence)) snap=\(Int(snap)) refenced=\(target.id)")
+                            admit(refined, tag: "r=\(Int(radius)) unfence=\(Int(unfence)) snap=\(Int(snap)) refenced", unfenced: unfenced.count)
                             primary = refined.routes[0]
                         } catch RoutingError.noRouteFound {
                             locked.insert(target.id) // unavoidable at this radius
@@ -389,6 +393,11 @@ actor ValhallaRoutingService {
         }
 
         Self.log.info("plan winner: \(Int(best.route.timeSeconds))s exposure=\(best.exposure) of \(totalCount) corridor cameras")
+        #if DEBUG
+        activeMetrics?.winningStep = best.step
+        activeMetrics?.unfencedCameras = best.unfenced
+        activeMetrics?.refinementBudgetLeft = refinementBudget
+        #endif
         return RoutePlan(
             route: best.route,
             avoidedCount: totalCount - best.exposure,
