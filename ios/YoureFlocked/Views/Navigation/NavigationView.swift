@@ -90,13 +90,20 @@ struct NavigationView: View {
 
     private var snapshot: NavigationSnapshot {
         let state = navigationController.state
+        var puck = state?.preferredUserLocation
+        var followsRoute = state?.currentDeviation == .noDeviation
+        if case let .navigating(_, raw, snapped, _, _, _, _, deviation, _, _, _)? = state?.tripState {
+            let choice = PuckPosition.choose(raw: raw, snapped: snapped, deviated: deviation != .noDeviation)
+            puck = choice.location
+            followsRoute = choice.followsRoute
+        }
         return NavigationSnapshot(
             instruction: state?.currentVisualInstruction,
             progress: state?.currentProgress,
-            userLocation: state?.preferredUserLocation,
+            userLocation: puck,
             remainingGeometry: remainingGeometry,
             motionGeometry: motionGeometry,
-            isOnRoute: state?.currentDeviation == .noDeviation,
+            isOnRoute: followsRoute,
             destinationName: navigationController.destination?.name ?? "Destination",
             destinationCoordinate: navigationController.destination?.coordinate,
             cameras: cameras,
