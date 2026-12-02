@@ -1,47 +1,26 @@
 import SwiftUI
 import MapKit
 import UIKit
-import Combine
-import os
 
+/// The phone's route planner: a view of `TripPlanner`, which owns search,
+/// recents and planning. What stays here is presentation: the sheet, the map
+/// camera, formatting and the Offline Routing sheet.
 struct RouteView: View {
-    @Environment(CameraStore.self) private var cameraStore
     @Environment(LocationManager.self) private var locationManager
     @Environment(NavigationSessionController.self) private var navigationController
+    @Environment(TripPlanner.self) private var planner
 
     private let overpassService = OverpassService()
-    private let valhallaService = ValhallaRoutingService()
 
     @State private var searchText: String = ""
-    @State private var searchCompleter = SearchCompleter()
-    @State private var recents: [RecentDestination] = RecentsStore.load()
     @FocusState private var searchFocused: Bool
-    @State private var selectedPlace: MKMapItem?
-    @State private var routeResult: RouteResult?
-    /// The plan behind `routeResult`, kept because starting guidance re-issues
-    /// the exact request that produced the previewed route rather than
-    /// planning again: a fresh plan could legitimately return a different
-    /// route from the one the user agreed to.
-    @State private var routePlan: RoutePlan?
-    /// Whether the user has asked to start guidance for the current plan. The
-    /// controller keeps `startError` until the next `start`, so without this
-    /// the error from an abandoned attempt would reappear under the next
-    /// route.
-    @State private var startAttempted = false
-    @State private var routeCameras: [SurveillanceCamera] = []
     // Avoidance aggressiveness (slider in the result card). Persisted so the
-    // preference sticks across launches. Raw value of AvoidanceLevel.
-    @AppStorage("avoidanceLevel") private var avoidanceLevelRaw = AvoidanceLevel.balanced.rawValue
-    @State private var lastRoutedLevel: Int = AvoidanceLevel.balanced.rawValue
-    
-    // State machine
-    @State private var isCalculating = false
-    @State private var calculationStatus: String?
-    @State private var routeError: String?
-    @State private var routeErrorNeedsRegion = false
+    // preference sticks across launches. Raw value of AvoidanceLevel; the
+    // planner reads the same key when a plan starts.
+    @AppStorage(RoutePlanOptions.avoidanceLevelKey) private var avoidanceLevelRaw = AvoidanceLevel.balanced.rawValue
+
     @State private var showOfflineRoutingSheet = false
-    @State private var missingHomeRegion: USStateBounds?
-    
+
     // Sheet control
     @State private var sheetDetent: PresentationDetent = .fraction(0.25)
     @State private var isSheetPresented = false
@@ -50,13 +29,12 @@ struct RouteView: View {
     @AppStorage(CameraTypeFilter.alprOnlyKey) private var alprOnly = false
     @AppStorage(CameraTypeFilter.speedKey) private var showSpeed = true
     @AppStorage(CameraTypeFilter.genericKey) private var showGeneric = true
-    @State private var exposedRouteCameras: [SurveillanceCamera] = []
 
     private var cameraFilter: CameraTypeFilter {
         CameraTypeFilter(alprOnly: alprOnly, showSpeed: showSpeed, showGeneric: showGeneric)
     }
 
-    private var displayedCameraCount: Int { exposedRouteCameras.filter(cameraFilter.allows).count }
+    private var displayedCameraCount: Int { planner.exposedRouteCameras.filter(cameraFilter.allows).count }
     #if DEBUG
     @AppStorage("showRoutingSpikeOverlay") private var showRoutingSpikeOverlay: Bool = false
     @AppStorage(DebugDriveSimulationSettings.speedKey) private var simulatedSpeed = 35
@@ -65,15 +43,13 @@ struct RouteView: View {
     @State private var cameraPosition: MapCameraPosition = .userLocation(fallback: .automatic)
 
     private let cameraBufferMeters: Double = 35
-    
-    private let searchSubject = PassthroughSubject<String, Never>()
 
     var body: some View {
         ZStack {
-            if !navigationController.isActive { planner }
+            if !navigationController.isActive { planningScreen }
 
             if navigationController.isActive || navigationController.tripSummary != nil {
-                NavigationView(cameras: routeCameras.filter(cameraFilter.allows))
+                NavigationView(cameras: planner.routeCameras.filter(cameraFilter.allows))
             }
         }
         .onChange(of: navigationController.isActive) { _, active in
@@ -85,24 +61,24 @@ struct RouteView: View {
         }
     }
 
-    private var planner: some View {
+    private var planningScreen: some View {
         Map(position: $cameraPosition) {
             UserAnnotation()
 
-            ForEach(routeCameras.filter(cameraFilter.allows)) { camera in
+            ForEach(planner.routeCameras.filter(cameraFilter.allows)) { camera in
                 Annotation(camera.displayName, coordinate: camera.coordinate) {
                     CameraMarkerView(camera: camera)
                 }
             }
 
-            if let result = routeResult {
+            if let result = planner.result {
                 MapPolyline(coordinates: result.coordinates)
                     .stroke(.white, lineWidth: 10)
                 MapPolyline(coordinates: result.coordinates)
                     .stroke(Color(red: 0.0, green: 0.7, blue: 0.65), lineWidth: 7)
             }
 
-            if let place = selectedPlace {
+            if let place = planner.destination {
                 Marker(place.name ?? "Destination", coordinate: place.location.coordinate)
                     .tint(Color(red: 0.0, green: 0.7, blue: 0.65))
             }
@@ -119,7 +95,7 @@ struct RouteView: View {
         .overlay(alignment: .bottom) {
             // Swiping the panel away keeps the route; this pill floats above
             // the tab bar and brings the panel back in one tap.
-            if let result = routeResult, !isSheetPresented, !navigationController.isActive {
+            if let result = planner.result, !isSheetPresented, !navigationController.isActive {
                 Button {
                     isSheetPresented = true
                     sheetDetent = .fraction(0.25)
@@ -127,7 +103,7 @@ struct RouteView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "chevron.up")
                             .font(.caption.weight(.bold))
-                        Text(selectedPlace?.name ?? "Route")
+                        Text(planner.destination?.name ?? "Route")
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                         Text("\u{00B7} \(formatTime(result.timeSeconds))")
@@ -147,14 +123,14 @@ struct RouteView: View {
         .safeAreaInset(edge: .top) {
             VStack(spacing: 8) {
                 searchBar
-                if let missing = missingHomeRegion, routeResult == nil, !isCalculating {
+                if let missing = planner.missingHomeRegion, planner.result == nil, !planner.isPlanning {
                     regionPreflightBanner(missing)
                 }
                 #if DEBUG
                 if showRoutingSpikeOverlay {
                     HStack {
                         RoutingDebugOverlay(
-                            destination: selectedPlace?.location.coordinate
+                            destination: planner.destination?.location.coordinate
                         )
                         Spacer()
                     }
@@ -177,68 +153,52 @@ struct RouteView: View {
                 .presentationDragIndicator(.visible)
                 // Swipe-down clears the panel so the tab bar stays reachable;
                 // only lock it mid-calculation.
-                .interactiveDismissDisabled(isCalculating)
+                .interactiveDismissDisabled(planner.isPlanning)
         }
         .onChange(of: searchText) { _, newValue in
             if !newValue.isEmpty {
-                if routeError != nil { routeError = nil }
-                searchSubject.send(newValue)
-                if routeResult == nil && !isCalculating {
+                if planner.error != nil { planner.dismissError() }
+                planner.queryChanged(newValue)
+                if planner.result == nil && !planner.isPlanning {
                     isSheetPresented = true
                     sheetDetent = .fraction(0.6)
                 }
-            } else if routeResult == nil {
+            } else if planner.result == nil {
                 // Cleared text: show recents while the field is focused,
                 // otherwise put the sheet away.
-                searchCompleter.results = []
-                if !isCalculating && !searchFocused {
+                planner.clearCompletions()
+                if !planner.isPlanning && !searchFocused {
                     isSheetPresented = false
                 }
             }
         }
         .onChange(of: searchFocused) { _, focused in
             // Tapping the field surfaces recents immediately, before typing.
-            if focused && routeResult == nil && !isCalculating {
-                recents = RecentsStore.load()
+            if focused && planner.result == nil && !planner.isPlanning {
+                planner.reloadRecents()
                 isSheetPresented = true
                 sheetDetent = .fraction(0.6)
-            } else if focused && routeResult != nil && !isSheetPresented {
+            } else if focused && planner.result != nil && !isSheetPresented {
                 // A route is active but its panel was swiped away; bring it
                 // back rather than leaving the tap dead.
                 isSheetPresented = true
                 sheetDetent = .fraction(0.25)
             }
         }
-        .onReceive(searchSubject.debounce(for: .milliseconds(250), scheduler: RunLoop.main)) { query in
-            guard query.count >= 2 else { return }
-            // Bias results toward the user when we have a fix, but don't
-            // require one: searching must work before location resolves.
-            let region: MKCoordinateRegion?
-            if let location = locationManager.currentLocation {
-                region = MKCoordinateRegion(
-                    center: location.coordinate,
-                    latitudinalMeters: 50_000,
-                    longitudinalMeters: 50_000
-                )
-            } else {
-                region = nil
-            }
-            searchCompleter.search(query, region: region)
-        }
         .task {
-            await waitAndRunRegionPreflight()
+            await planner.refreshRegionPreflightOnceLocated()
         }
         .onChange(of: showOfflineRoutingSheet) { _, showing in
             // Re-check after the download sheet closes: a fresh install
             // should clear the banner without leaving the tab.
-            if !showing { updateRegionPreflight() }
+            if !showing { planner.refreshRegionPreflight() }
         }
     }
     
     private var availableDetents: Set<PresentationDetent> {
-        if routeResult != nil {
+        if planner.result != nil {
             return [.fraction(0.25), .fraction(0.6), .large]
-        } else if isCalculating {
+        } else if planner.isPlanning {
             return [.fraction(0.25)]
         } else {
             // Include a small detent so the panel can be collapsed out of the
@@ -288,25 +248,6 @@ struct RouteView: View {
         .padding(.horizontal)
     }
 
-    /// Cold start: wait briefly for the first GPS fix so the check runs
-    /// against a real coordinate instead of silently doing nothing.
-    private func waitAndRunRegionPreflight() async {
-        for _ in 0..<20 where locationManager.currentLocation == nil {
-            try? await Task.sleep(nanoseconds: 500_000_000)
-        }
-        updateRegionPreflight()
-    }
-
-    private func updateRegionPreflight() {
-        guard let coord = locationManager.currentLocation?.coordinate,
-              let state = USStateBounds.region(containing: coord) else {
-            missingHomeRegion = nil
-            return
-        }
-        let installed = Set(RegionStore.installedRegions().map(\.id))
-        missingHomeRegion = installed.contains(state.id) ? nil : state
-    }
-
     // MARK: - Search Bar
 
     @ViewBuilder
@@ -319,7 +260,7 @@ struct RouteView: View {
                 .submitLabel(.search)
                 .focused($searchFocused)
                 .onSubmit {
-                     if let first = searchCompleter.results.first {
+                     if let first = planner.completions.first {
                          selectCompletion(first)
                      }
                 }
@@ -339,7 +280,7 @@ struct RouteView: View {
         .shadow(radius: 4, y: 2)
         .padding(.horizontal)
         .padding(.top, 8)
-        .opacity(routeResult != nil ? 0.8 : 1.0)
+        .opacity(planner.result != nil ? 0.8 : 1.0)
     }
 
     // MARK: - Sheet Content
@@ -347,11 +288,11 @@ struct RouteView: View {
     @ViewBuilder
     private var sheetContent: some View {
         VStack(spacing: 0) {
-            if isCalculating {
+            if planner.isPlanning {
                 loadingView
-            } else if let result = routeResult {
+            } else if let result = planner.result {
                 routeDetailView(result)
-            } else if let error = routeError {
+            } else if let error = planner.error {
                 errorStateView(error)
             } else {
                 searchResultsList
@@ -373,11 +314,11 @@ struct RouteView: View {
     @ViewBuilder
     private var loadingView: some View {
         VStack(spacing: 16) {
-            Text(selectedPlace?.name ?? "Destination")
+            Text(planner.destination?.name ?? "Destination")
                 .font(.headline)
             ProgressView()
                 .controlSize(.large)
-            Text(calculationStatus ?? "Loading...")
+            Text(planner.status?.phoneText ?? "Loading...")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
@@ -385,18 +326,18 @@ struct RouteView: View {
     }
 
     @ViewBuilder
-    private func errorStateView(_ message: String) -> some View {
+    private func errorStateView(_ error: TripPlanningError) -> some View {
         VStack(spacing: 12) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.title)
                 .foregroundStyle(.orange)
             Text("Couldn\u{2019}t get a route")
                 .font(.headline)
-            Text(message)
+            Text(error.phoneMessage)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            if routeErrorNeedsRegion {
+            if error.offersRegionDownload {
                 Button {
                     showOfflineRoutingSheet = true
                 } label: {
@@ -408,10 +349,10 @@ struct RouteView: View {
                 .padding(.top, 4)
             }
             HStack(spacing: 12) {
-                if let place = selectedPlace {
+                if planner.destination != nil {
                     Button {
-                        routeError = nil
-                        Task { await routeToPlace(place) }
+                        sheetDetent = .fraction(0.25)
+                        plan { await planner.retry() }
                     } label: {
                         Text("Try Again").frame(minWidth: 100)
                     }
@@ -419,7 +360,7 @@ struct RouteView: View {
                     .tint(Color(red: 0.0, green: 0.7, blue: 0.65))
                 }
                 Button {
-                    routeError = nil
+                    planner.dismissError()
                 } label: {
                     Text("Back to Search").frame(minWidth: 100)
                 }
@@ -436,15 +377,15 @@ struct RouteView: View {
     private var searchResultsList: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                if let error = searchCompleter.errorMessage {
+                if let error = planner.searchError {
                     searchStatusView(
                         icon: "wifi.exclamationmark",
                         title: "Search unavailable",
-                        message: error
+                        message: error.phoneMessage
                     )
                 } else if searchText.isEmpty {
                     recentsList
-                } else if searchCompleter.isSearching && searchCompleter.results.isEmpty {
+                } else if planner.isSearching && planner.completions.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
                         Text("Searching…")
@@ -453,14 +394,14 @@ struct RouteView: View {
                     }
                     .padding(.top, 24)
                     .frame(maxWidth: .infinity)
-                } else if searchCompleter.results.isEmpty && searchText.count >= 2 {
+                } else if planner.completions.isEmpty && searchText.count >= 2 {
                     searchStatusView(
                         icon: "magnifyingglass",
                         title: "No results",
                         message: "No places match \u{201C}\(searchText)\u{201D}. Try a different name or a street address."
                     )
                 } else {
-                    ForEach(searchCompleter.results, id: \.self) { completion in
+                    ForEach(planner.completions, id: \.self) { completion in
                         searchResultRow(
                             title: completion.title,
                             subtitle: completion.subtitle,
@@ -476,7 +417,7 @@ struct RouteView: View {
 
     @ViewBuilder
     private var recentsList: some View {
-        if recents.isEmpty {
+        if planner.recents.isEmpty {
             searchStatusView(
                 icon: "clock",
                 title: "Where to?",
@@ -489,14 +430,13 @@ struct RouteView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("Clear") {
-                    RecentsStore.clear()
-                    recents = []
+                    planner.clearRecents()
                 }
                 .font(.footnote)
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
-            ForEach(recents) { recent in
+            ForEach(planner.recents) { recent in
                 searchResultRow(
                     title: recent.name,
                     subtitle: recent.subtitle,
@@ -564,7 +504,7 @@ struct RouteView: View {
             VStack(spacing: 0) {
                 // Summary Header
                 VStack(spacing: 16) {
-                    if let name = selectedPlace?.name {
+                    if let name = planner.destination?.name {
                         Text(name)
                             .font(.title3.bold())
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -610,9 +550,10 @@ struct RouteView: View {
                             step: 1
                         ) { editing in
                             if !editing,
-                               avoidanceLevelRaw != lastRoutedLevel,
-                               let place = selectedPlace {
-                                Task { await routeToPlace(place) }
+                               avoidanceLevelRaw != planner.lastRoutedLevel,
+                               planner.destination != nil {
+                                sheetDetent = .fraction(0.25)
+                                plan { await planner.replanIfAvoidanceChanged() }
                             }
                         }
                         .tint(Color(red: 0.0, green: 0.7, blue: 0.65))
@@ -696,10 +637,10 @@ struct RouteView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(Color(red: 0.0, green: 0.7, blue: 0.65))
-            .disabled(navigationController.isStarting || routePlan == nil)
+            .disabled(navigationController.isStarting || planner.plan == nil)
             .accessibilityIdentifier("start-navigation")
 
-            if startAttempted, !navigationController.isStarting,
+            if planner.startAttempted, !navigationController.isStarting,
                let error = navigationController.startError {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -750,23 +691,7 @@ struct RouteView: View {
     }
 
     private func startNavigation() {
-        guard let plan = routePlan,
-              let place = selectedPlace else { return }
-        let coordinate = place.location.coordinate
-
-        startAttempted = true
-        let destination = NavigationSessionController.Destination(
-            name: place.name ?? "Destination",
-            coordinate: coordinate
-        )
-        let cameras = routeCameras
-        Task {
-            await navigationController.start(
-                plan: plan,
-                destination: destination,
-                routeCameras: cameras
-            )
-        }
+        planner.startGuidance()
     }
 
     // MARK: - Actions
@@ -775,37 +700,10 @@ struct RouteView: View {
         searchText = completion.title
         // Dismiss keyboard
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        
-        // Resolve to MapItem
-        let request = MKLocalSearch.Request(completion: completion)
-        let search = MKLocalSearch(request: request)
-        
-        isCalculating = true
-        calculationStatus = "Locating..."
+
         isSheetPresented = true
         sheetDetent = .fraction(0.25)
-        
-        Task {
-            do {
-                let response = try await search.start()
-                if let item = response.mapItems.first {
-                    selectedPlace = item
-                    RecentsStore.add(
-                        name: item.name ?? completion.title,
-                        subtitle: completion.subtitle,
-                        coordinate: item.location.coordinate
-                    )
-                    recents = RecentsStore.load()
-                    await routeToPlace(item)
-                } else {
-                    routeError = "Could not locate place."
-                    isCalculating = false
-                }
-            } catch {
-                routeError = error.localizedDescription
-                isCalculating = false
-            }
-        }
+        plan { await planner.selectCompletion(completion) }
     }
 
     private func selectRecent(_ recent: RecentDestination) {
@@ -813,249 +711,43 @@ struct RouteView: View {
         searchFocused = false
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 
-        let coordinate = CLLocationCoordinate2D(latitude: recent.latitude, longitude: recent.longitude)
-        let item = MKMapItem(
-            location: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude),
-            address: nil
-        )
-        item.name = recent.name
-        selectedPlace = item
-
-        isCalculating = true
-        calculationStatus = "Locating..."
         isSheetPresented = true
         sheetDetent = .fraction(0.25)
-
-        RecentsStore.add(name: recent.name, subtitle: recent.subtitle, coordinate: coordinate)
-        recents = RecentsStore.load()
-
-        Task {
-            await routeToPlace(item)
-        }
+        plan { await planner.selectRecent(recent) }
     }
 
-    @MainActor
-    private func routeToPlace(_ place: MKMapItem) async {
-        // A cold start often reaches here before the first GPS fix. Waiting
-        // beats failing: show status and give CoreLocation up to 10 seconds.
-        var maybeLocation = locationManager.currentLocation?.coordinate
-        if maybeLocation == nil {
-            isCalculating = true
-            calculationStatus = "Getting your location..."
-            locationManager.requestAuthorizationIfNeeded()
-            locationManager.startTracking()
-            for _ in 0..<20 where maybeLocation == nil {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                maybeLocation = locationManager.currentLocation?.coordinate
-            }
-        }
-        guard let userLocation = maybeLocation else {
-            routeError = "Couldn\u{2019}t get your location. Allow location access and try again."
-            isCalculating = false
-            return
-        }
-        let destCoord = place.location.coordinate
-        guard CLLocationCoordinate2DIsValid(destCoord) else {
-            routeError = "Couldn't determine location for this place."
-            isCalculating = false
-            return
-        }
-
-        isCalculating = true
-        routeError = nil
-        routeResult = nil
-        routePlan = nil
-        startAttempted = false
-        routeCameras = []
-        sheetDetent = .fraction(0.25)
-
-        do {
-            calculationStatus = "Fetching cameras..."
-            let bounds = corridorBounds(from: userLocation, to: destCoord, bufferKm: 3.0)
-            // Use the same merged source as the Map tab (DeFlock CDN bulk
-            // ALPRs plus Overpass speed cameras) so routes see every camera
-            // the map shows.
-            var cameras: [SurveillanceCamera]
-            do {
-                cameras = try await cameraStore.fetchFromBestSource(in: bounds)
-            } catch {
-                cameras = []
-            }
-            // Merge in whatever the map already knows inside the corridor;
-            // this covers offline runs and any source that just failed.
-            let known = cameraStore.cameras.filter { bounds.contains($0.coordinate) }
-            var byID = Dictionary(uniqueKeysWithValues: cameras.map { ($0.id, $0) })
-            for cam in known where byID[cam.id] == nil { byID[cam.id] = cam }
-            cameras = Array(byID.values)
-            routeCameras = cameras
-
-            calculationStatus = "Calculating camera-avoidance route..."
-            // Route planning always keeps physical distance from every camera
-            // (full circles). FOV wedges are for live driving alerts only:
-            // wedge avoidance lets a route pass directly behind a camera pole,
-            // which looks wrong on the map.
-            let level = AvoidanceLevel(rawValue: avoidanceLevelRaw) ?? .balanced
-            lastRoutedLevel = level.rawValue
-            #if DEBUG
-            var result = try await valhallaService.timedRouteWithProgressiveAvoidance(
-                from: userLocation, to: destCoord, cameras: cameras,
-                useFOV: false, level: level, trigger: .initial
-            )
-            #else
-            var result = try await valhallaService.routeWithProgressiveAvoidance(
-                from: userLocation, to: destCoord, cameras: cameras,
-                useFOV: false, level: level
-            )
-            #endif
-
-            // The chosen route can stray outside the start-to-end corridor
-            // box. If it does, fetch cameras along the actual route geometry
-            // and re-run avoidance once so cameras on the detour are shown
-            // and avoided.
-            if result.route.coordinates.contains(where: { !bounds.contains($0) }) {
-                let routeBox = boundsOfCoordinates(result.route.coordinates, bufferKm: 1.5)
-                var extra = (try? await cameraStore.fetchFromBestSource(in: routeBox)) ?? []
-                extra += cameraStore.cameras.filter { routeBox.contains($0.coordinate) }
-                var grew = false
-                for cam in extra where byID[cam.id] == nil {
-                    byID[cam.id] = cam
-                    grew = true
+    /// Runs a planner request and arranges the panel and map for its outcome.
+    ///
+    /// `Task.immediate` runs the planner's synchronous start (the busy state,
+    /// the chosen destination) in this turn, as the code did when it lived in
+    /// this view, so the sheet never shows the old content for a frame.
+    private func plan(_ request: @escaping @MainActor () async -> TripPlanner.PlanOutcome?) {
+        Task.immediate {
+            guard let outcome = await request() else { return }
+            switch outcome {
+            case .planned:
+                if let result = planner.result {
+                    zoomToRoute(result.coordinates)
                 }
-                if grew {
-                    cameras = Array(byID.values)
-                    routeCameras = cameras
-                    calculationStatus = "Rechecking cameras along the route..."
-                    #if DEBUG
-                    result = try await valhallaService.timedRouteWithProgressiveAvoidance(
-                        from: userLocation, to: destCoord, cameras: cameras,
-                        useFOV: false, level: level, trigger: .recheck
-                    )
-                    #else
-                    result = try await valhallaService.routeWithProgressiveAvoidance(
-                        from: userLocation, to: destCoord, cameras: cameras,
-                        useFOV: false, level: level
-                    )
-                    #endif
-                }
+                isSheetPresented = true
+                sheetDetent = .fraction(0.25) // Start collapsed
+            case .failed(.regionsNotDownloaded), .failed(.noOfflineRegion),
+                 .failed(.noRoute), .failed(.routingFailed):
+                // The engine was asked and failed: room for the explanation.
+                sheetDetent = .fraction(0.6)
+            case .failed, .superseded:
+                break
             }
-
-            let exposure = camerasAlongCoordinates(result.route.coordinates, cameras: cameras)
-            exposedRouteCameras = exposure
-
-            // "Avoided" is the corridor total minus the cameras that can see
-            // this route, the same exposure count shown in the Cameras stat,
-            // so the two numbers add up.
-            let avoidanceInfo: String
-            if result.totalCount == 0 {
-                avoidanceInfo = "No cameras detected along this corridor"
-            } else if exposure.isEmpty {
-                avoidanceInfo = "Avoided all \(result.totalCount) cameras nearby"
-            } else {
-                let avoided = max(0, result.totalCount - exposure.count)
-                avoidanceInfo = "Avoided \(avoided) of \(result.totalCount) nearby \u{00B7} \(exposure.count) on route"
-            }
-
-            routeResult = RouteResult(
-                coordinates: result.route.coordinates,
-                distanceMeters: result.route.distanceKm * 1000,
-                timeSeconds: result.route.timeSeconds,
-                cameraCount: exposure.count,
-                avoidanceInfo: avoidanceInfo,
-                maneuvers: result.route.maneuvers
-            )
-            routePlan = result
-
-            zoomToRoute(result.route.coordinates)
-
-            isSheetPresented = true
-            sheetDetent = .fraction(0.25) // Start collapsed
-
-        } catch {
-            Logger(subsystem: "io.vws.app.flckd", category: "routing")
-                .error("route failed: \(error.localizedDescription, privacy: .public)")
-            // Name the states the user needs to download instead of reporting
-            // a generic failure.
-            let installed = Set(RegionStore.installedRegions().map(\.id))
-            var missingStates: [String] = []
-            if let home = USStateBounds.region(containing: userLocation),
-               !installed.contains(home.id) {
-                missingStates.append(home.name)
-            }
-            if let dest = USStateBounds.region(containing: destCoord),
-               !installed.contains(dest.id),
-               !missingStates.contains(dest.name) {
-                missingStates.append(dest.name)
-            }
-            if !missingStates.isEmpty {
-                routeErrorNeedsRegion = true
-                let list = missingStates.joined(separator: " and ")
-                routeError = missingStates.count == 1
-                    ? "This route needs \(list) road data, which isn\u{2019}t downloaded yet. Download it, then try again."
-                    : "This route crosses state lines. Download \(list) road data, then try again."
-            } else if case RoutingError.engineUnavailable = error {
-                routeErrorNeedsRegion = true
-                routeError = error.localizedDescription
-            } else {
-                routeErrorNeedsRegion = false
-                routeError = "Route failed: \(error.localizedDescription)"
-            }
-            sheetDetent = .fraction(0.6)
         }
-
-        isCalculating = false
-        calculationStatus = nil
     }
 
     // MARK: - Helpers
 
     private func clearAll() {
         searchText = ""
-        searchCompleter.results = []
-        selectedPlace = nil
-        routeResult = nil
-        routePlan = nil
-        startAttempted = false
-        routeCameras = []
-        routeError = nil
-        routeErrorNeedsRegion = false
-        calculationStatus = nil
-        isCalculating = false
+        planner.reset()
         isSheetPresented = false
         cameraPosition = .userLocation(fallback: .automatic)
-    }
-
-    private func camerasAlongCoordinates(_ coords: [CLLocationCoordinate2D], cameras: [SurveillanceCamera]) -> [SurveillanceCamera] {
-        let exposed = CameraObservability.RouteExposure.build(path: coords, cameras: cameras).exposedIDs
-        return cameras.filter { exposed.contains($0.id) }
-    }
-
-    private func corridorBounds(from start: CLLocationCoordinate2D, to end: CLLocationCoordinate2D, bufferKm: Double) -> BoundingBox {
-        let latBuffer = bufferKm / 111.0
-        let avgLat = (start.latitude + end.latitude) / 2
-        let lonBuffer = bufferKm / (111.0 * cos(avgLat * .pi / 180))
-        return BoundingBox(
-            south: min(start.latitude, end.latitude) - latBuffer,
-            west: min(start.longitude, end.longitude) - lonBuffer,
-            north: max(start.latitude, end.latitude) + latBuffer,
-            east: max(start.longitude, end.longitude) + lonBuffer
-        )
-    }
-
-    /// Bounding box enclosing a set of coordinates, padded by `bufferKm`.
-    private func boundsOfCoordinates(_ coords: [CLLocationCoordinate2D], bufferKm: Double) -> BoundingBox {
-        guard let first = coords.first else {
-            return BoundingBox(south: 0, west: 0, north: 0, east: 0)
-        }
-        var minLat = first.latitude, maxLat = first.latitude
-        var minLon = first.longitude, maxLon = first.longitude
-        for c in coords {
-            minLat = min(minLat, c.latitude); maxLat = max(maxLat, c.latitude)
-            minLon = min(minLon, c.longitude); maxLon = max(maxLon, c.longitude)
-        }
-        let latBuffer = bufferKm / 111.0
-        let lonBuffer = bufferKm / (111.0 * cos(((minLat + maxLat) / 2) * .pi / 180))
-        return BoundingBox(south: minLat - latBuffer, west: minLon - lonBuffer,
-                           north: maxLat + latBuffer, east: maxLon + lonBuffer)
     }
 
     private func zoomToRoute(_ coordinates: [CLLocationCoordinate2D]) {
@@ -1083,7 +775,7 @@ struct RouteView: View {
     }
 
     private func openInAppleMaps() {
-        guard let place = selectedPlace else { return }
+        guard let place = planner.destination else { return }
         place.openInMaps(launchOptions: [
             MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving,
         ])
@@ -1103,61 +795,6 @@ struct RouteView: View {
     }
 }
 
-// MARK: - Search Completer
-
-@Observable
-class SearchCompleter: NSObject, MKLocalSearchCompleterDelegate {
-    var results: [MKLocalSearchCompletion] = []
-    var isSearching = false
-    var errorMessage: String?
-    private let completer = MKLocalSearchCompleter()
-
-    override init() {
-        super.init()
-        completer.delegate = self
-        completer.resultTypes = [.pointOfInterest, .address, .query]
-    }
-
-    /// Region is a bias only. Searching must work before a location fix
-    /// exists, so `region` is optional.
-    func search(_ query: String, region: MKCoordinateRegion?) {
-        if let region {
-            completer.region = region
-        }
-        isSearching = true
-        errorMessage = nil
-        completer.queryFragment = query
-    }
-
-    func cancel() {
-        completer.cancel()
-        isSearching = false
-    }
-
-    func completerDidUpdateResults(_ completer: MKLocalSearchCompleter) {
-        isSearching = false
-        errorMessage = nil
-        results = Array(completer.results.prefix(12))
-    }
-
-    func completer(_ completer: MKLocalSearchCompleter, didFailWithError error: Error) {
-        isSearching = false
-        results = []
-        errorMessage = "Search is unavailable. Check your connection and try again."
-    }
-}
-
-// MARK: - Route Result
-
-struct RouteResult {
-    let coordinates: [CLLocationCoordinate2D]
-    let distanceMeters: Double
-    let timeSeconds: Double
-    let cameraCount: Int
-    let avoidanceInfo: String
-    let maneuvers: [ValhallaManeuver]
-}
-
 // MARK: - MKPolyline Extension
 
 extension MKPolyline {
@@ -1168,56 +805,55 @@ extension MKPolyline {
     }
 }
 
-// MARK: - Recent Destinations
+// MARK: - Phone wording
 
-/// A previously routed-to destination, persisted so the user can re-route
-/// with one tap instead of re-typing a search.
-struct RecentDestination: Codable, Identifiable, Hashable {
-    var id: String { "\(latitude),\(longitude)" }
-    let name: String
-    let subtitle: String
-    let latitude: Double
-    let longitude: Double
-    let lastUsed: Date
+extension TripPlanningError {
+    /// The phone's sentence for this failure. It may point at Settings and
+    /// the download sheet, which the phone can show.
+    var phoneMessage: String {
+        switch self {
+        case .regionsNotDownloaded(let regions):
+            let list = regions.map(\.name).joined(separator: " and ")
+            return regions.count == 1
+                ? "This route needs \(list) road data, which isn\u{2019}t downloaded yet. Download it, then try again."
+                : "This route crosses state lines. Download \(list) road data, then try again."
+        case .noOfflineRegion:
+            return RoutingError.engineUnavailable.localizedDescription
+        case .locationUnavailable:
+            return "Couldn\u{2019}t get your location. Allow location access and try again."
+        case .invalidDestination:
+            return "Couldn't determine location for this place."
+        case .placeNotFound:
+            return "Could not locate place."
+        case .placeLookupFailed(let reason):
+            return reason
+        case .searchUnavailable:
+            return "Search is unavailable. Check your connection and try again."
+        case .noRoute:
+            return "Route failed: \(RoutingError.noRouteFound.localizedDescription)"
+        case .routingFailed(let reason):
+            return "Route failed: \(reason)"
+        }
+    }
+
+    /// Whether the error card offers the region download.
+    var offersRegionDownload: Bool {
+        switch self {
+        case .regionsNotDownloaded, .noOfflineRegion: return true
+        default: return false
+        }
+    }
 }
 
-enum RecentsStore {
-    private static let key = "recentDestinations"
-    private static let maxCount = 8
-
-    static func load() -> [RecentDestination] {
-        guard let data = UserDefaults.standard.data(forKey: key),
-              let recents = try? JSONDecoder().decode([RecentDestination].self, from: data) else {
-            return []
+extension TripPlanner.Status {
+    /// The phone's progress line under the spinner.
+    var phoneText: String {
+        switch self {
+        case .locating: return "Locating..."
+        case .waitingForLocation: return "Getting your location..."
+        case .fetchingCameras: return "Fetching cameras..."
+        case .calculating: return "Calculating camera-avoidance route..."
+        case .recheckingCameras: return "Rechecking cameras along the route..."
         }
-        return recents
-    }
-
-    static func add(name: String, subtitle: String, coordinate: CLLocationCoordinate2D) {
-        // Dedupe by proximity (~20 m) so re-routing bumps instead of duplicates.
-        var recents = load().filter {
-            abs($0.latitude - coordinate.latitude) > 0.0002 ||
-            abs($0.longitude - coordinate.longitude) > 0.0002
-        }
-        recents.insert(
-            RecentDestination(
-                name: name,
-                subtitle: subtitle,
-                latitude: coordinate.latitude,
-                longitude: coordinate.longitude,
-                lastUsed: Date()
-            ),
-            at: 0
-        )
-        if recents.count > maxCount {
-            recents = Array(recents.prefix(maxCount))
-        }
-        if let data = try? JSONEncoder().encode(recents) {
-            UserDefaults.standard.set(data, forKey: key)
-        }
-    }
-
-    static func clear() {
-        UserDefaults.standard.removeObject(forKey: key)
     }
 }

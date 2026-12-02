@@ -81,13 +81,17 @@ actor ValhallaRoutingService {
     /// fenced camera itself.
     static let endpointSnapRadiiMeters: [Double] = [60, 120]
 
-    #if DEBUG
-    /// Set for the duration of one `timedRouteWithProgressiveAvoidance` call so
-    /// the engine-call sites deep in the plan can record into it without the
-    /// accumulator appearing in any shipped signature. Callers plan one route
-    /// at a time, so a single slot is enough.
-    private var activeMetrics: RoutePlanAccumulator?
-    #endif
+    /// Per-call context handed down one plan's call chain. In debug builds it
+    /// carries that call's own metrics accumulator, so plans that overlap on
+    /// this actor (a superseded plan still running beside a newer one, or a
+    /// plan beside a guidance reroute) each record only their own engine
+    /// calls. In release builds it is empty. A struct rather than a bare
+    /// parameter because Swift can't compile a single parameter conditionally.
+    private struct PlanTrace {
+        #if DEBUG
+        var metrics: RoutePlanAccumulator? = nil
+        #endif
+    }
 
     /// On-device only. There is no network routing path and no fallback:
     /// docs/on-device-routing.md and PRIVACY.md promise that no coordinate
@@ -135,7 +139,8 @@ actor ValhallaRoutingService {
     ) async throws -> RoutePlan {
         try await planProgressiveAvoidance(
             from: start, to: end, cameras: cameras,
-            useFOV: useFOV, costing: costing, level: level, heading: heading
+            useFOV: useFOV, costing: costing, level: level, heading: heading,
+            trace: PlanTrace()
         )
     }
 
@@ -157,8 +162,6 @@ actor ValhallaRoutingService {
     ) async throws -> RoutePlan {
         let watch = Stopwatch()
         let metrics = RoutePlanAccumulator()
-        activeMetrics = metrics
-        defer { activeMetrics = nil }
 
         func publish(route: ValhallaRoute?, exposure: Int, failure: String?) async {
             let sample = RoutePlanSample(
@@ -194,7 +197,8 @@ actor ValhallaRoutingService {
         do {
             let result = try await planProgressiveAvoidance(
                 from: start, to: end, cameras: cameras,
-                useFOV: useFOV, costing: costing, level: level, heading: heading
+                useFOV: useFOV, costing: costing, level: level, heading: heading,
+                trace: PlanTrace(metrics: metrics)
             )
             await publish(
                 route: result.route,
@@ -216,7 +220,8 @@ actor ValhallaRoutingService {
         useFOV: Bool,
         costing: String,
         level: AvoidanceLevel,
-        heading: Double?
+        heading: Double?,
+        trace: PlanTrace
     ) async throws -> RoutePlan {
         let corridorCameras = camerasInCorridor(from: start, to: end, cameras: cameras, bufferKm: Self.corridorBufferKm)
 
@@ -242,7 +247,7 @@ actor ValhallaRoutingService {
 
         let totalCount = corridorCameras.count
         #if DEBUG
-        activeMetrics?.corridorCameras = totalCount
+        trace.metrics?.corridorCameras = totalCount
         #endif
 
         // Cameras closest to the direct start-to-end line matter most; the
@@ -250,7 +255,7 @@ actor ValhallaRoutingService {
         let sorted = sortedByCorridorProximity(relevantCameras, from: start, to: end)
         let capped = Array(sorted.prefix(level.maxExclude))
         #if DEBUG
-        activeMetrics?.fencedCameras = capped.count
+        trace.metrics?.fencedCameras = capped.count
         #endif
 
         // Radius ladder: every avoidance level evaluates its own radius and
@@ -300,7 +305,7 @@ actor ValhallaRoutingService {
         func admit(_ attempt: (routes: [ValhallaRoute], requestJSON: Data), tag: String, unfenced: Int = 0) {
             #if DEBUG
             let scoringWatch = Stopwatch()
-            defer { activeMetrics?.addScoring(scoringWatch.elapsedMs, candidates: attempt.routes.count) }
+            defer { trace.metrics?.addScoring(scoringWatch.elapsedMs, candidates: attempt.routes.count) }
             #endif
             for (index, candidate) in attempt.routes.enumerated() {
                 let exposed = exposedCameraIDs(route: candidate, cameras: corridorCameras, radiusMeters: Self.scoringRadiusMeters, useFOV: useFOV)
@@ -310,7 +315,7 @@ actor ValhallaRoutingService {
         }
         Self.log.info("plan start level=\(level.label, privacy: .public) corridor=\(corridorCameras.count) fenced=\(capped.count)")
 
-        if let baseline = try? await routeCandidates(from: start, to: end, avoiding: [], useFOV: useFOV, costing: costing, level: level, radiusOverride: nil, heading: heading) {
+        if let baseline = try? await routeCandidates(from: start, to: end, avoiding: [], useFOV: useFOV, costing: costing, level: level, radiusOverride: nil, heading: heading, trace: trace) {
             admit(baseline, tag: "baseline")
         }
 
@@ -324,7 +329,7 @@ actor ValhallaRoutingService {
                 if subset.isEmpty { break }
                 let attempt: (routes: [ValhallaRoute], requestJSON: Data)
                 do {
-                    attempt = try await routeCandidates(from: start, to: end, avoiding: subset, useFOV: useFOV, costing: costing, level: level, radiusOverride: radius, snapRadiusMeters: snap, heading: heading)
+                    attempt = try await routeCandidates(from: start, to: end, avoiding: subset, useFOV: useFOV, costing: costing, level: level, radiusOverride: radius, snapRadiusMeters: snap, heading: heading, trace: trace)
                 } catch RoutingError.noRouteFound {
                     Self.log.info("plan r=\(Int(radius)) unfence=\(Int(unfence)) snap=\(Int(snap)) fenced=\(subset.count): no route")
                     continue // still encircled; relax further
@@ -359,7 +364,7 @@ actor ValhallaRoutingService {
                         rungCalls += 1
                         refinementBudget -= 1
                         do {
-                            let refined = try await routeCandidates(from: start, to: end, avoiding: trial, useFOV: useFOV, costing: costing, level: level, radiusOverride: radius, snapRadiusMeters: snap, heading: heading, isRefinement: true)
+                            let refined = try await routeCandidates(from: start, to: end, avoiding: trial, useFOV: useFOV, costing: costing, level: level, radiusOverride: radius, snapRadiusMeters: snap, heading: heading, isRefinement: true, trace: trace)
                             unfenced.removeValue(forKey: target.id)
                             admit(refined, tag: "r=\(Int(radius)) unfence=\(Int(unfence)) snap=\(Int(snap)) refenced", unfenced: unfenced.count)
                             primary = refined.routes[0]
@@ -380,7 +385,7 @@ actor ValhallaRoutingService {
             return a.route.timeSeconds < b.route.timeSeconds
         }) else {
             // Nothing routable at all: surface the plain attempt's error.
-            let attempt = try await routeCandidates(from: start, to: end, avoiding: [], useFOV: useFOV, costing: costing, level: level, radiusOverride: nil, heading: heading)
+            let attempt = try await routeCandidates(from: start, to: end, avoiding: [], useFOV: useFOV, costing: costing, level: level, radiusOverride: nil, heading: heading, trace: trace)
             guard let route = attempt.routes.first else { throw RoutingError.noRouteFound }
             let onRoute = exposureCount(route: route, cameras: corridorCameras, radiusMeters: Self.scoringRadiusMeters, useFOV: useFOV)
             return RoutePlan(
@@ -394,9 +399,9 @@ actor ValhallaRoutingService {
 
         Self.log.info("plan winner: \(Int(best.route.timeSeconds))s exposure=\(best.exposure) of \(totalCount) corridor cameras")
         #if DEBUG
-        activeMetrics?.winningStep = best.step
-        activeMetrics?.unfencedCameras = best.unfenced
-        activeMetrics?.refinementBudgetLeft = refinementBudget
+        trace.metrics?.winningStep = best.step
+        trace.metrics?.unfencedCameras = best.unfenced
+        trace.metrics?.refinementBudgetLeft = refinementBudget
         #endif
         return RoutePlan(
             route: best.route,
@@ -421,7 +426,8 @@ actor ValhallaRoutingService {
         radiusOverride: Double?,
         snapRadiusMeters: Double = 0,
         heading: Double? = nil,
-        isRefinement: Bool = false
+        isRefinement: Bool = false,
+        trace: PlanTrace
     ) async throws -> (routes: [ValhallaRoute], requestJSON: Data) {
         guard LocalValhallaEngine.shared.hasRegion else {
             throw RoutingError.engineUnavailable
@@ -433,20 +439,20 @@ actor ValhallaRoutingService {
         }
         let region = RegionStore.bestAvailableRegion(containing: [start, end])
         #if DEBUG
-        if activeMetrics?.regionBytes == nil, let region {
-            activeMetrics?.regionBytes = (try? region.resourceValues(forKeys: [.fileSizeKey]))?
+        if trace.metrics?.regionBytes == nil, let region {
+            trace.metrics?.regionBytes = (try? region.resourceValues(forKeys: [.fileSizeKey]))?
                 .fileSize.map(Int64.init)
         }
         dumpRequest(json)
         let watch = Stopwatch()
         do {
             let (data, timing) = try await LocalValhallaEngine.shared.routeTimed(rawRequest: json, region: region)
-            activeMetrics?.addEngineCall(timing, isRefinement: isRefinement)
+            trace.metrics?.addEngineCall(timing, isRefinement: isRefinement)
             return (try parseCandidates(data), jsonData)
         } catch {
             // A rejected rung still burned engine time, and the no-route rungs
             // are the expensive ones. Dropping them would flatter the totals.
-            activeMetrics?.addEngineCall(
+            trace.metrics?.addEngineCall(
                 EngineTiming(buildMs: nil, callMs: watch.elapsedMs),
                 isRefinement: isRefinement
             )

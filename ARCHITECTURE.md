@@ -84,7 +84,7 @@ ios/
       CameraMapView.swift           the main map
       CameraDetailView.swift        camera info sheet
       AddCameraView.swift           report a new camera
-      RouteView.swift               route planner
+      RouteView.swift               route planner screen, drawn from TripPlanner
       OfflineRoutingView.swift      tile server and region pack settings
       SettingsView.swift            settings, with Voice and Camera Data sub-pages
       ProximityBannerView.swift     the in-app proximity warning
@@ -104,6 +104,7 @@ ios/
     Services/
       AppServices.swift             the app's services, built once per process and shared by every scene
       ProximityMonitor.swift        runs proximity detection on every location fix, with or without a view
+      TripPlanner.swift             destination search, recents and route planning, with or without a view
       OverpassService.swift         fallback camera lookups by grid cell, with retry
       DeFlockCDNService.swift       bulk ALPR tiles from DeFlock's CDN
       LocationManager.swift         location handling and distance checks
@@ -344,6 +345,23 @@ same Valhalla version, which is why both are pinned.
 There's no network fallback. If no region pack covers the route, the planner
 says so and offers the download.
 
+Search, recents and planning live in `TripPlanner`, owned by `AppServices`,
+not in the route planner screen. CarPlay has to plan and start guidance when
+the phone's window was never opened, so `RouteView` only draws the planner's
+state and keeps the sheet, map camera and formatting. The planner reports
+failures as a `TripPlanningError` value (a missing region, no location, no
+route and so on) and each screen words it; the phone's sentences live with
+`RouteView`. Every request takes a token, and a newer request or a clear
+makes the older one stale: at its next `await` it returns without changing
+anything, so a slow plan can't replace a newer destination or bring back a
+cleared route. Nothing is cancelled. A superseded plan keeps running in the
+engine until it finishes and its result is dropped, so two plans can be in
+`ValhallaRoutingService` at once, and a plan can overlap a guidance reroute.
+The planner uses the app's one routing service, the same instance guidance
+reroutes through. That is safe because the service keeps no per-plan state:
+each Debug timing run carries its own metrics down its call chain instead of
+sharing a slot on the actor.
+
 Avoidance can't always succeed. In a dense area, excluding every camera can
 make a route impossible, so `routeWithProgressiveAvoidance` degrades in
 steps: exclude everything it can, loosen the exclusion set when Valhalla
@@ -365,10 +383,11 @@ the driving screen is drawn with MapKit like every other screen.
 
 The flow, start to finish:
 
-1. The route planner's `routeWithProgressiveAvoidance` returns a
+1. `TripPlanner` calls `routeWithProgressiveAvoidance`, which returns a
    `RoutePlan`: the chosen `ValhallaRoute`, the exact request JSON that
    produced it, and its index among that request's candidates.
-2. "Start navigation" hands the plan to `NavigationSessionController`. It
+2. "Start navigation" (`TripPlanner.startGuidance`) hands the plan to
+   `NavigationSessionController`. It
    re-issues the same request to the same engine with `format: osrm`,
    `banner_instructions`, `voice_instructions` and `shape_format: polyline6`
    (`ValhallaRoutingService.navigationResponse(for:)`), parses the answer

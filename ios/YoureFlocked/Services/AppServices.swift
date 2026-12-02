@@ -27,10 +27,13 @@ final class AppServices {
     let cameraStore: CameraStore
     let liveActivityManager: LiveActivityManager
     let proximityEngine: ProximityAlertEngine
-    /// The routing service guidance re-issues and reroutes through.
+    /// The one routing service: route planning, and guidance's re-issue and
+    /// reroutes.
     let routingService: ValhallaRoutingService
     let navigationController: NavigationSessionController
     let proximityMonitor: ProximityMonitor
+    /// Destination search, recents and route planning, for any scene.
+    let tripPlanner: TripPlanner
 
     /// Built in the order the `App` used to build them.
     private init() {
@@ -61,6 +64,12 @@ final class AppServices {
             notificationManager: notificationManager,
             liveActivityManager: liveActivityManager,
             proximityEngine: proximityEngine
+        )
+        tripPlanner = TripPlanner(
+            locationManager: locationManager,
+            cameraStore: cameraStore,
+            navigationController: navigationController,
+            routingService: routingService
         )
     }
 }

@@ -77,6 +77,7 @@ struct YoureFlockedApp: App {
                     .environment(services.navigationController)
                     .environment(services.offlineUpdater)
                     .environment(services.proximityMonitor)
+                    .environment(services.tripPlanner)
 
                 if showSplash {
                     SplashView()

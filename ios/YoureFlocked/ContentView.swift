@@ -209,6 +209,14 @@ struct ContentView: View {
     let liveActivityManager = LiveActivityManager()
     let proximityEngine = ProximityAlertEngine()
     let notificationManager = NotificationManager()
+    let routingService = ValhallaRoutingService()
+    let navigationController = NavigationSessionController(
+        locationManager: locationManager,
+        cameraStore: cameraStore,
+        proximityEngine: proximityEngine,
+        liveActivityManager: liveActivityManager,
+        routingService: routingService
+    )
 
     ContentView()
         .environment(locationManager)
@@ -216,13 +224,7 @@ struct ContentView: View {
         .environment(notificationManager)
         .environment(liveActivityManager)
         .environment(proximityEngine)
-        .environment(NavigationSessionController(
-            locationManager: locationManager,
-            cameraStore: cameraStore,
-            proximityEngine: proximityEngine,
-            liveActivityManager: liveActivityManager,
-            routingService: ValhallaRoutingService()
-        ))
+        .environment(navigationController)
         .environment(OfflineDataUpdater())
         .environment(ProximityMonitor(
             locationManager: locationManager,
@@ -230,5 +232,11 @@ struct ContentView: View {
             notificationManager: notificationManager,
             liveActivityManager: liveActivityManager,
             proximityEngine: proximityEngine
+        ))
+        .environment(TripPlanner(
+            locationManager: locationManager,
+            cameraStore: cameraStore,
+            navigationController: navigationController,
+            routingService: routingService
         ))
 }

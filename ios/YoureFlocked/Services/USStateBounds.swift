@@ -7,7 +7,7 @@ import CoreLocation
 /// on them: the server cuts packs from real Geofabrik boundary polygons.
 /// Boxes overlap at state borders, so containment picks the smallest
 /// matching box, the most specific state.
-struct USStateBounds: Sendable {
+struct USStateBounds: Sendable, Equatable {
     let id: String   // matches the tile-server region id exactly
     let name: String
     let minLat: Double

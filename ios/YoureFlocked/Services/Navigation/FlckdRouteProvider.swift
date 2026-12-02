@@ -15,7 +15,7 @@ struct RoutePlanOptions: Sendable {
     static let avoidanceLevelKey = "avoidanceLevel"
     static let useMetricKey = DistanceUnits.storageKey
 
-    /// `useFOV` is false and `costing` is "auto" to match `RouteView`: wedge
+    /// `useFOV` is false and `costing` is "auto" to match `TripPlanner`: wedge
     /// avoidance lets a route pass directly behind a camera pole, so planning
     /// always keeps physical distance from the whole camera.
     static func fromDefaults(_ defaults: UserDefaults = .standard) -> RoutePlanOptions {
