@@ -161,6 +161,9 @@ import UIKit
         return window.windowScene
     }
 
+    /// True while a destination pin is on the map.
+    var showsDestination: Bool { destination != nil }
+
     /// True while the display link exists and isn't paused: the view is in a
     /// window whose scene isn't in the background.
     var isDisplayLinkRunning: Bool { link.map { !$0.isPaused } ?? false }
@@ -186,6 +189,9 @@ import UIKit
     private func installFollowingPuck(on map: MKMapView) {
         followingPuck.translatesAutoresizingMaskIntoConstraints = false
         followingPuck.isUserInteractionEnabled = false
+        // Hidden until the first fix, so a map with no position yet (CarPlay
+        // before a fix arrives) doesn't show the car somewhere it isn't.
+        followingPuck.isHidden = true
         map.addSubview(followingPuck)
         NSLayoutConstraint.activate([
             followingPuck.centerXAnchor.constraint(equalTo: map.centerXAnchor),
@@ -290,11 +296,16 @@ import UIKit
             }
         }
         if !sameGeometry(renderRoute, snapshot.motionGeometry) { renderRoute = snapshot.motionGeometry }
-        if let coordinate = snapshot.destinationCoordinate,
-           destination.map({ $0.coordinate.latitude != coordinate.latitude || $0.coordinate.longitude != coordinate.longitude }) ?? true {
-            if let destination { map.removeAnnotation(destination) }
-            let pin = MKPointAnnotation(); pin.coordinate = coordinate; pin.title = snapshot.destinationName
-            destination = pin; map.addAnnotation(pin)
+        if let coordinate = snapshot.destinationCoordinate {
+            if destination.map({ $0.coordinate.latitude != coordinate.latitude || $0.coordinate.longitude != coordinate.longitude }) ?? true {
+                if let destination { map.removeAnnotation(destination) }
+                let pin = MKPointAnnotation(); pin.coordinate = coordinate; pin.title = snapshot.destinationName
+                destination = pin; map.addAnnotation(pin)
+            }
+        } else if let destination {
+            // CarPlay keeps one map across trips; the pin goes when guidance does.
+            map.removeAnnotation(destination)
+            self.destination = nil
         }
         guard let location = snapshot.userLocation, location.timestamp != timestamp else { return }
         timestamp = location.timestamp

@@ -72,6 +72,17 @@ extension NavigationSnapshot {
         )
     }
 
+    /// The snapshot with no guidance running: the puck at the latest fix and
+    /// nothing else. No route, no destination, no cameras.
+    ///
+    /// Off route, so the map moves the puck straight between fixes instead of
+    /// along a route it doesn't have. Ferrostar's conversion drops CoreLocation's
+    /// negative "invalid" speed and course, so the map keeps its last heading
+    /// and the slowest zoom when the fix has neither.
+    static func idle(location: CLLocation?) -> NavigationSnapshot {
+        NavigationSnapshot(userLocation: location.map { FerrostarCoreFFI.UserLocation(clLocation: $0) }, isOnRoute: false)
+    }
+
     /// The part of the route still ahead.
     ///
     /// Ferrostar already splits the route into steps and says which are left,

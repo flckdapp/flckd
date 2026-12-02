@@ -29,8 +29,9 @@ struct NavigationView: View {
     /// so the route planner hands them down for drawing.
     let cameras: [SurveillanceCamera]
 
-    /// How long the result of a reroute stays on screen.
-    private static let rerouteToastSeconds: Double = 6
+    /// How long the result of a reroute stays on screen. CarPlay times its
+    /// own notice with the same value.
+    static let rerouteToastSeconds: Double = 6
 
     @State private var showsRerouteToast = false
 

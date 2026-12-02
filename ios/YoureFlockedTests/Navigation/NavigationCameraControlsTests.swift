@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreLocation
 import UIKit
 import XCTest
 @testable import YoureFlocked
@@ -110,6 +111,25 @@ final class NavigationMapControllerTests: XCTestCase {
 
         controller.stop()
         XCTAssertFalse(controller.isDisplayLinkRunning)
+    }
+
+    /// CarPlay keeps one map across trips, so ending guidance must take the
+    /// destination pin away. The phone makes a new map per trip.
+    func testIdleSnapshotRemovesTheDestinationPin() {
+        let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
+        defer { controller.stop() }
+        controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        let here = CLLocation(latitude: 0.001, longitude: 0.001)
+        var guided = NavigationSnapshot.idle(location: here)
+        guided.destinationCoordinate = CLLocationCoordinate2D(latitude: 0.005, longitude: 0.001)
+        guided.remainingGeometry = [here.coordinate, CLLocationCoordinate2D(latitude: 0.005, longitude: 0.001)]
+
+        controller.update(guided)
+        XCTAssertTrue(controller.showsDestination)
+        controller.update(.idle(location: here))
+        XCTAssertFalse(controller.showsDestination)
+        controller.update(.idle(location: nil))
+        XCTAssertFalse(controller.showsDestination)
     }
 
     func testRecenterAndStopReportOnlyRealChanges() {

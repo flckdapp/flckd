@@ -37,6 +37,9 @@ final class AppServices {
 
     /// Built in the order the `App` used to build them.
     private init() {
+        #if DEBUG
+        CarPlayLaunchLog.early("AppServices.init")
+        #endif
         notificationManager = NotificationManager()
         offlineUpdater = OfflineDataUpdater()
         locationManager = LocationManager()
@@ -71,5 +74,25 @@ final class AppServices {
             navigationController: navigationController,
             routingService: routingService
         )
+    }
+
+    private var launchActivityHandled = false
+
+    /// Clears Live Activities left by an earlier process, then starts this
+    /// one's if tracking is on. Once per process.
+    ///
+    /// The phone's window calls this when it appears. The app supports
+    /// several scenes so CarPlay can have one, which also lets iPad (and any
+    /// iPhone that offers a second window) open a second phone window. Run
+    /// per window, the second window's cleanup would end the activity the
+    /// first had started while `LiveActivityManager` still believed it was
+    /// running, and the lock screen would lose it for the rest of the trip.
+    func handleLaunchLiveActivity() async {
+        guard !launchActivityHandled else { return }
+        launchActivityHandled = true
+        await LiveActivityManager.endOrphanedActivitiesOnLaunch()
+        if locationManager.isTracking {
+            liveActivityManager.startActivity(alertRadius: locationManager.alertRadius)
+        }
     }
 }

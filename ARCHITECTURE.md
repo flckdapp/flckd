@@ -74,6 +74,12 @@ ios/
   YoureFlocked/
     YoureFlockedApp.swift           entry point
     ContentView.swift               tab navigation
+    CarPlay/
+      CarPlaySceneDelegate.swift      the CarPlay scene: the map in the car's window, CPMapTemplate and its map buttons
+      CarPlayMapViewController.swift  the car window's root: the driving map, its insets, the car's light or dark
+      CarPlayMapFeed.swift            map snapshots from the shared session, or the latest fix, by observation
+      CarPlayMapControls.swift        pure button, pan, content-style and inset rules
+      CarPlayLaunchLog.swift          debug only: launch and scene order, for checking how CarPlay starts the app
     Models/
       SurveillanceCamera.swift      core model, parses OSM tags
       CachedCamera.swift            SwiftData model for the offline cache
@@ -154,7 +160,7 @@ ios/
       RerouteProbe.swift            debug only: repeated planning while driving
     Views/PhononEvaluationView.swift debug only: Phonon/recorded listening and short/long bench
     Resources/
-      Info.plist, entitlements, assets
+      Info.plist, entitlements, assets   Info.plist holds the scene manifest (phone and CarPlay)
       VoicePrompts/{male,female}/     generic recorded prompts; one folder reference preserves both voices
       PromptText.json                 every clip's sentence, for live speech
       Licences/                       full licence texts for Phonon 31m and xn-ptts
@@ -732,8 +738,8 @@ Decisions:
   `NavigationMapController` owns the map, the display link and the follow
   state, and takes a `NavigationSnapshot`. The phone wraps it in
   `NavigationMotionMap`, whose `following` binding maps to the controller's
-  `isFollowing`, `recenter()` and `onFollowingChange`; CarPlay will set it as
-  the `CPWindow`'s root view controller. `NavigationSnapshot(session:…)`
+  `isFollowing`, `recenter()` and `onFollowingChange`; CarPlay hosts it inside
+  the `CPWindow`'s root view controller (see [CarPlay](#carplay)). `NavigationSnapshot(session:…)`
   builds the snapshot from `NavigationSessionController` outside any view, so
   both screens draw the same values. CarPlay delivers no touches to its
   window, so `zoomIn()`, `zoomOut()` and `pan(_:)` move the camera for its map
@@ -883,6 +889,96 @@ Decisions:
   `loadedAlternateRoutes` from its reroute task, off the main queue, unlike
   its other delegate calls. The controller's witness is non-isolated and
   hops to the main actor itself.
+
+### CarPlay
+
+The app is a CarPlay navigation app (entitlement
+`com.apple.developer.carplay-maps`, set in `project.yml`). So far the car
+shows the driving map: the same route, puck, cameras and following camera as
+the phone while guidance runs, and the car's position on the map when it
+doesn't. Guidance is started on the phone for now.
+
+**Scenes.** Info.plist declares a static scene manifest with two roles. The
+phone's `UIWindowSceneSessionRoleApplication` entry names no delegate, so
+SwiftUI's `WindowGroup` keeps the phone window. The
+`CPTemplateApplicationSceneSessionRoleApplication` entry names
+`CarPlaySceneDelegate`. `UIApplicationSupportsMultipleScenes` is true:
+Apple's CarPlay Simulator troubleshooting lists "supports multiple scenes"
+as a requirement, and with false UIKit never creates more than one scene, so
+the car and the phone couldn't both have one.
+
+True also lets iPad, and any iPhone that offers a second window, open a
+second phone window. There is no setting that allows the CarPlay scene while
+capping phone windows at one, and SwiftUI's single `Window` scene isn't
+available on iOS, so the app supports several phone windows instead of
+fighting them. Each phone window builds its own `ContentView` over the same services, which
+is safe for reading them, but launch work in the `WindowGroup`'s `.task` ran
+per window, and a second window's orphan cleanup ended the Live Activity the
+first had started. `AppServices.handleLaunchLiveActivity()` now runs that
+work once per process. The per-window modifiers that write one app-wide
+value (keep screen awake, `scenePhase` to `PhononSpeechService`) are
+last-writer-wins across windows; that is part of the scene-phase work still
+to do.
+
+**What's shared.** `CarPlaySceneDelegate` builds everything from
+`AppServices.shared`, the instances the phone uses, so nothing depends on
+the phone's window having been opened. In `templateApplicationScene(_:didConnect:to:)`
+it sets the window's root view controller and a `CPMapTemplate` as the root
+template before returning, as Apple requires. On disconnect it stops the
+feed and the map's display link and drops both.
+
+**The map.** `CarPlayMapViewController` hosts a `NavigationMapController`
+with no compass and no touch observer, and draws nothing else: Apple lets a
+navigation app's CarPlay window draw only the map, so buttons, turn cards
+and alerts belong to templates. It keeps the car in the middle of what the
+window's safe area and the template's map buttons
+(`CPWindow.mapButtonSafeAreaLayoutGuide`) leave uncovered, recomputed on
+every layout pass; an empty hidden view pinned to that guide makes a change
+to it lay the view out again. Light and dark follow the car
+(`CPTemplateApplicationScene.contentStyle` and `contentStyleDidChange`)
+through `overrideUserInterfaceStyle`, not the phone.
+
+**Feeding it.** `CarPlayMapFeed` builds the snapshot inside
+`withObservationTracking`, which registers exactly what the snapshot read;
+the first change schedules one rebuild on the main actor, which registers
+again. Changes in the same main-actor turn give one rebuild, so the car's map
+is fed no more often than SwiftUI feeds the phone's. While guidance runs the
+snapshot is `NavigationSnapshot(session:…)` with the route planner's cameras
+after the user's camera filter, the master Voice setting and a six-second
+reroute notice, as on the phone. Otherwise it is
+`NavigationSnapshot.idle(location:)`: the location manager's latest fix,
+off route, with no route, destination or cameras. The map draws a puck
+without a route already; it now removes the destination pin when a snapshot
+has none, since the car keeps one map across trips, and hides the puck until
+the first fix.
+
+**Map buttons.** Zoom in, zoom out, recenter (only while not following) and
+pan, in that order. The template shows at most four, and two while panning,
+dropping from the end; the pan button hides while panning, so zoom stays.
+Pan calls `showPanningInterface`; `mapTemplate(_:panWith:)` moves the map a
+step per arrow (two for a diagonal). Recenter leaves panning mode. Touch
+gesture callbacks aren't used.
+
+**Lifecycle with two scenes.** With a scene-based app, `UIApplication`'s
+active and background notifications describe the app as a whole, and
+`applicationState` reports its most active scene. While the car's scene is
+in the foreground the app doesn't enter the background when the phone
+locks, so `AppDelegate`'s speech transitions and `LocalValhallaEngine`'s
+background teardown don't run, and code that asks whether the app is active
+is told yes. SwiftUI's `scenePhase` is still the phone window's own. Which of
+these should follow the car is open; nothing has been changed yet.
+
+**Not built yet.** `CPNavigationSession` with maneuvers, lanes and travel
+estimates; destination search, recents and trip previews in the car; camera
+warnings as `CPNavigationAlert`; the Dashboard and instrument cluster scenes;
+starting the Live Activity when CarPlay launches the app without the phone's
+window.
+
+Debug builds log the launch order under unified logging category `launch`
+(`CarPlayLaunchLog`): `App.init`, `AppServices`, `didFinishLaunching`, every
+scene's connection and activation changes, the app-wide notifications, and
+the car window's screen. It holds fixed labels, scene roles, states and
+screen sizes only, and is compiled out of Release.
 
 ### Routing diagnostics are debug-only, and enforced
 

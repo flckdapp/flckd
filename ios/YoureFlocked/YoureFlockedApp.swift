@@ -24,6 +24,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        #if DEBUG
+        // Installed here too in case CarPlay launches the app without the
+        // SwiftUI App being built; a second call does nothing.
+        CarPlayLaunchLog.installObservers()
+        CarPlayLaunchLog.event("didFinishLaunching")
+        #endif
         // A relaunch by significantLocationChanges after termination needs no
         // handling here: LocationManager re-registers when AppServices builds it and
         // locationManagerDidChangeAuthorization → startTracking().
@@ -65,6 +71,15 @@ struct YoureFlockedApp: App {
     private var locationManager: LocationManager { services.locationManager }
     private var liveActivityManager: LiveActivityManager { services.liveActivityManager }
 
+    init() {
+        #if DEBUG
+        // `services` is initialised above, so "AppServices.init" logs first
+        // when the App builds the graph.
+        CarPlayLaunchLog.early("App.init")
+        CarPlayLaunchLog.installObservers()
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             ZStack {
@@ -87,10 +102,7 @@ struct YoureFlockedApp: App {
             }
             .preferredColorScheme(AppAppearance.stored(appearanceRaw).colorScheme)
             .task { @MainActor in
-                await LiveActivityManager.endOrphanedActivitiesOnLaunch()
-                if locationManager.isTracking {
-                    liveActivityManager.startActivity(alertRadius: locationManager.alertRadius)
-                }
+                await services.handleLaunchLiveActivity()
                 try? await Task.sleep(for: .seconds(1.2))
                 withAnimation(.easeOut(duration: 0.4)) {
                     showSplash = false
