@@ -102,6 +102,8 @@ ios/
       MapViewModel.swift            map state, filtering, proximity coordination
       CameraStore.swift             central data store
     Services/
+      AppServices.swift             the app's services, built once per process and shared by every scene
+      ProximityMonitor.swift        runs proximity detection on every location fix, with or without a view
       OverpassService.swift         fallback camera lookups by grid cell, with retry
       DeFlockCDNService.swift       bulk ALPR tiles from DeFlock's CDN
       LocationManager.swift         location handling and distance checks
@@ -309,6 +311,12 @@ open. `ProximityAlertEngine` is owned by the app, not by a view, and the
 banner is drawn above the tab bar. It used to live in `MapViewModel`: a
 driver with a route on screen got no warning at all, because the banner was
 map-only and foreground notifications are suppressed in favour of it.
+
+Detection doesn't depend on a view either. `ProximityMonitor` runs the
+engine from a hook in `LocationManager` on every fix, real or simulated, so
+warnings fire even if the phone's window was never opened. The services
+live in `AppServices`, built once per process, so every scene shares the
+same instances.
 
 The engine also keeps the camera set current, refetching once you've
 travelled half the search radius from the centre of what's cached. Distance

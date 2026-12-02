@@ -44,6 +44,11 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
     @ObservationIgnored var navigationSink: ((CLLocation) -> Void)?
     @ObservationIgnored var headingSink: ((CLHeading) -> Void)?
 
+    /// Set by `ProximityMonitor`. Called once each time `currentLocation`
+    /// takes a new fix, real or simulated, so camera warnings don't depend on
+    /// a view observing this object.
+    @ObservationIgnored var proximitySink: ((CLLocation) -> Void)?
+
     #if DEBUG
     @ObservationIgnored private var debugSource = DebugLocationSource<CLLocation>()
     @ObservationIgnored private var latestRealHeading: CLHeading?
@@ -62,6 +67,7 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         locationError = nil
         // The simulation wrapper delivers directly to Ferrostar. Never echo
         // this fix through navigationSink and create a second guidance update.
+        proximitySink?(selected)
     }
 
     func endSimulatedSource(_ token: UUID) {
@@ -69,6 +75,9 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         currentLocation = debugSource.end(token)
         heading = latestRealHeading
         simulatedSourceActive = false
+        // The restored real fix is new to proximity detection: it arrived
+        // while the simulation held the shared position.
+        if let restored = currentLocation { proximitySink?(restored) }
     }
     #endif
 
@@ -210,6 +219,7 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         currentLocation = location
         locationError = nil
         navigationSink?(location)
+        proximitySink?(location)
     }
 
     func ingest(_ newHeading: CLHeading) {

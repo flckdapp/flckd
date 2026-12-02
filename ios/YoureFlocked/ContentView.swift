@@ -3,16 +3,14 @@ import SwiftUI
 struct ContentView: View {
     @Environment(LocationManager.self) private var locationManager
     @Environment(CameraStore.self) private var cameraStore
-    @Environment(NotificationManager.self) private var notificationManager
     @Environment(LiveActivityManager.self) private var liveActivityManager
     @Environment(ProximityAlertEngine.self) private var proximityEngine
     @Environment(NavigationSessionController.self) private var navigationController
     @Environment(OfflineDataUpdater.self) private var offlineUpdater
+    @Environment(ProximityMonitor.self) private var proximityMonitor
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: Tab = .map
     @AppStorage("keepScreenAwake") private var keepScreenAwake: Bool = true
-    @AppStorage("alertMode") private var alertModeRaw: String = AlertMode.nearCamera.rawValue
-    @AppStorage("enableHaptics") private var enableHaptics: Bool = true
     @AppStorage(DistanceUnits.storageKey) private var useMetric = false
     @AppStorage(CameraTypeFilter.alprOnlyKey) private var alprOnly = false
     @AppStorage(CameraTypeFilter.speedKey) private var showSpeed = true
@@ -82,13 +80,11 @@ struct ContentView: View {
                 || diagnosticsHoldingScreen
         )
         // This sits above the TabView on purpose. Proximity warning is what
-        // the app is for, so neither the detection nor the banner may depend
-        // on which tab is showing, or on the map having been opened.
+        // the app is for, so the banner may not depend on which tab is
+        // showing, or on the map having been opened. Detection itself runs in
+        // ProximityMonitor, on every fix, with or without this view.
         .overlay(alignment: .top) { proximityBanner }
-        .onChange(of: locationManager.currentLocation) { _, _ in
-            refreshProximity()
-        }
-        .onChange(of: [alprOnly, showSpeed, showGeneric]) { _, _ in refreshProximity() }
+        .onChange(of: [alprOnly, showSpeed, showGeneric]) { _, _ in proximityMonitor.refresh() }
         .onChange(of: useMetric) { _, _ in
             VoicePromptPlayer.shared.cancel(.guidance)
             VoicePromptPlayer.shared.cancel(.camera)
@@ -114,14 +110,6 @@ struct ContentView: View {
             NavigationStack { PhononEvaluationView() }
         }
         #endif
-    }
-
-    private func refreshProximity() {
-        guard let location = locationManager.currentLocation else { return }
-        proximityEngine.handleLocationUpdate(location: location, heading: locationManager.heading,
-            cameraStore: cameraStore, notificationManager: notificationManager, liveActivityManager: liveActivityManager,
-            alertRadius: locationManager.alertRadius, alertMode: AlertMode(rawValue: alertModeRaw) ?? .nearCamera,
-            enableHaptics: enableHaptics)
     }
 
     @ViewBuilder
@@ -220,11 +208,12 @@ struct ContentView: View {
     let cameraStore = CameraStore()
     let liveActivityManager = LiveActivityManager()
     let proximityEngine = ProximityAlertEngine()
+    let notificationManager = NotificationManager()
 
     ContentView()
         .environment(locationManager)
         .environment(cameraStore)
-        .environment(NotificationManager())
+        .environment(notificationManager)
         .environment(liveActivityManager)
         .environment(proximityEngine)
         .environment(NavigationSessionController(
@@ -235,4 +224,11 @@ struct ContentView: View {
             routingService: ValhallaRoutingService()
         ))
         .environment(OfflineDataUpdater())
+        .environment(ProximityMonitor(
+            locationManager: locationManager,
+            cameraStore: cameraStore,
+            notificationManager: notificationManager,
+            liveActivityManager: liveActivityManager,
+            proximityEngine: proximityEngine
+        ))
 }

@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         // A relaunch by significantLocationChanges after termination needs no
-        // handling here: LocationManager re-registers via @State init and
+        // handling here: LocationManager re-registers when AppServices builds it and
         // locationManagerDidChangeAuthorization → startTracking().
         // Pack removal may traverse a large old download. Never do that in
         // didFinishLaunching on the main thread.
@@ -56,56 +56,27 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 @main
 struct YoureFlockedApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @State private var locationManager: LocationManager
-    @State private var cameraStore: CameraStore
-    @State private var notificationManager = NotificationManager()
-    @State private var liveActivityManager: LiveActivityManager
-    @State private var proximityEngine: ProximityAlertEngine
-    @State private var navigationController: NavigationSessionController
-    @State private var offlineUpdater = OfflineDataUpdater()
     @State private var showSplash = true
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw: String = AppAppearance.system.rawValue
 
-    /// The guidance session needs the same singletons the rest of the app
-    /// uses, and a `@State` initializer expression cannot see its siblings, so
-    /// they are built here and handed over.
-    init() {
-        let locationManager = LocationManager()
-        let cameraStore = CameraStore()
-        #if DEBUG
-        // The test action owns this explicit flag. A test host must not create
-        // persistent OS activities that can relaunch it during the next install.
-        let liveActivityManager = LiveActivityManager(
-            activityRequestsEnabled: ProcessInfo.processInfo.environment["FLCKD_TEST_DISABLE_ACTIVITY_REQUESTS"] != "1")
-        #else
-        let liveActivityManager = LiveActivityManager()
-        #endif
-        let proximityEngine = ProximityAlertEngine()
-
-        _locationManager = State(initialValue: locationManager)
-        _cameraStore = State(initialValue: cameraStore)
-        _liveActivityManager = State(initialValue: liveActivityManager)
-        _proximityEngine = State(initialValue: proximityEngine)
-        _navigationController = State(initialValue: NavigationSessionController(
-            locationManager: locationManager,
-            cameraStore: cameraStore,
-            proximityEngine: proximityEngine,
-            liveActivityManager: liveActivityManager,
-            routingService: ValhallaRoutingService()
-        ))
-    }
+    /// Owned by `AppServices`, not this struct, so other scenes reach the same
+    /// instances. Only the phone's window is injected from here.
+    private let services = AppServices.shared
+    private var locationManager: LocationManager { services.locationManager }
+    private var liveActivityManager: LiveActivityManager { services.liveActivityManager }
 
     var body: some Scene {
         WindowGroup {
             ZStack {
                 ContentView()
-                    .environment(locationManager)
-                    .environment(cameraStore)
-                    .environment(notificationManager)
-                    .environment(liveActivityManager)
-                    .environment(proximityEngine)
-                    .environment(navigationController)
-                    .environment(offlineUpdater)
+                    .environment(services.locationManager)
+                    .environment(services.cameraStore)
+                    .environment(services.notificationManager)
+                    .environment(services.liveActivityManager)
+                    .environment(services.proximityEngine)
+                    .environment(services.navigationController)
+                    .environment(services.offlineUpdater)
+                    .environment(services.proximityMonitor)
 
                 if showSplash {
                     SplashView()

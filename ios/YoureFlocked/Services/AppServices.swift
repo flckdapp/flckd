@@ -1,0 +1,66 @@
+import Foundation
+
+/// The app's long-lived services, built once per process.
+///
+/// They used to be `@State` on the SwiftUI `App`, where only the phone's
+/// window could reach them. A CarPlay scene delegate needs the same
+/// instances, and CarPlay can launch the app with the phone locked and the
+/// phone's window never connected, so the graph lives here and nothing in it
+/// depends on a view being alive.
+///
+/// Reached through `shared` rather than owned by `AppDelegate`. Whichever runs
+/// first, the `App` or a scene delegate, gets the same instance, and a scene
+/// delegate doesn't have to dig the adaptor-made delegate out of
+/// `UIApplication.shared.delegate`. Swift initialises a static `let` lazily
+/// and exactly once, so there is one location manager, one guidance session
+/// controller and one routing service per process. The test target runs
+/// inside the app as host, so `shared` exists there too; tests build their
+/// own instances instead of reaching for it.
+@MainActor
+final class AppServices {
+
+    static let shared = AppServices()
+
+    let notificationManager: NotificationManager
+    let offlineUpdater: OfflineDataUpdater
+    let locationManager: LocationManager
+    let cameraStore: CameraStore
+    let liveActivityManager: LiveActivityManager
+    let proximityEngine: ProximityAlertEngine
+    /// The routing service guidance re-issues and reroutes through.
+    let routingService: ValhallaRoutingService
+    let navigationController: NavigationSessionController
+    let proximityMonitor: ProximityMonitor
+
+    /// Built in the order the `App` used to build them.
+    private init() {
+        notificationManager = NotificationManager()
+        offlineUpdater = OfflineDataUpdater()
+        locationManager = LocationManager()
+        cameraStore = CameraStore()
+        #if DEBUG
+        // The test action owns this explicit flag. A test host must not create
+        // persistent OS activities that can relaunch it during the next install.
+        liveActivityManager = LiveActivityManager(
+            activityRequestsEnabled: ProcessInfo.processInfo.environment["FLCKD_TEST_DISABLE_ACTIVITY_REQUESTS"] != "1")
+        #else
+        liveActivityManager = LiveActivityManager()
+        #endif
+        proximityEngine = ProximityAlertEngine()
+        routingService = ValhallaRoutingService()
+        navigationController = NavigationSessionController(
+            locationManager: locationManager,
+            cameraStore: cameraStore,
+            proximityEngine: proximityEngine,
+            liveActivityManager: liveActivityManager,
+            routingService: routingService
+        )
+        proximityMonitor = ProximityMonitor(
+            locationManager: locationManager,
+            cameraStore: cameraStore,
+            notificationManager: notificationManager,
+            liveActivityManager: liveActivityManager,
+            proximityEngine: proximityEngine
+        )
+    }
+}
