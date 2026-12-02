@@ -60,6 +60,8 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
     entitlements:
       path: YoureFlocked/Resources/YoureFlocked.entitlements
+      properties:
+        com.apple.developer.carplay-maps: true
     postBuildScripts:
       - name: Bundle offline Phonon models
         basedOnDependencyAnalysis: false
