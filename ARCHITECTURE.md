@@ -97,7 +97,9 @@ ios/
         NavigationStatusChips.swift   rerouting, rerouted and reroute-failed notices
         TripSummaryView.swift         the arrival card
         NavigationFormat.swift        distance, duration and arrival-time text
-        NavigationMotionMap.swift     retained MapKit map, display-linked puck and follow camera
+        NavigationSnapshot.swift      what the driving screen draws, built from the session outside any view
+        NavigationMapController.swift UIKit driving map: retained MapKit map, display-linked puck and follow camera
+        NavigationMotionMap.swift     the controller in SwiftUI, for the phone's driving screen
     ViewModels/
       MapViewModel.swift            map state, filtering, proximity coordination
       CameraStore.swift             central data store
@@ -131,6 +133,7 @@ ios/
         GuidancePromptSchedule.swift       pure per-step continue, countdown and speed-scaled final triggers
         NavigationMotion.swift             pure path interpolation, fix intervals and speed-smoothed camera distance
         NavigationFollowState.swift        pure gesture/camera ownership and explicit recenter state
+        NavigationCameraControls.swift     pure map-button pan and zoom steps and map placement under host insets
         DebugDriveSimulation.swift          debug only: uniform path samples, simulated speed and clock
         CameraExposure.swift                shared route distance geometry and speech-only observability predicate
         CameraPromptSelector.swift         pure camera type, clip and preference gating
@@ -725,6 +728,26 @@ Decisions:
   follow stays off after the gesture ends. Re-center blends from the user's
   camera to the current speed-dependent follow camera over 0.8 seconds while
   keeping the puck projected on the car throughout the transition.
+- **The driving map is a UIKit view controller, so CarPlay can host it.**
+  `NavigationMapController` owns the map, the display link and the follow
+  state, and takes a `NavigationSnapshot`. The phone wraps it in
+  `NavigationMotionMap`, whose `following` binding maps to the controller's
+  `isFollowing`, `recenter()` and `onFollowingChange`; CarPlay will set it as
+  the `CPWindow`'s root view controller. `NavigationSnapshot(session:…)`
+  builds the snapshot from `NavigationSessionController` outside any view, so
+  both screens draw the same values. CarPlay delivers no touches to its
+  window, so `zoomIn()`, `zoomOut()` and `pan(_:)` move the camera for its map
+  buttons and leave follow mode exactly as a touch does; a configuration
+  turns off the compass and the touch observer. `obscuredInsets` keeps the car
+  in the middle of the part of the screen nobody covers: MapKit centres the
+  camera on its view and ignores safe area, so the map view is made larger on
+  the opposite side instead of offsetting each camera write. The display link
+  is made when the map enters a window, for that window's screen, because a
+  plain `CADisplayLink` follows the phone's display, which may be asleep while
+  the car shows the map. It pauses with the scene that holds the window (a
+  `CPWindow` names it through `templateApplicationScene`; its `windowScene` is
+  unavailable), not with the app, since CarPlay's scene stays in the
+  foreground while the phone is locked.
 - **The driving zoom opens gradually with speed.** Distance stays at 450 m
   through 20 mph, then follows `450 + 1250 * ((mph - 20) / 50)^2`, capped at
   1700 m at 70 mph. This gives about 563 m at 35 mph and 763 m at 45 mph while

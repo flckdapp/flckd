@@ -27,6 +27,20 @@ final class NavigationFollowStateTests: XCTestCase {
         XCTAssertFalse(state.canDriveCamera)
     }
 
+    /// CarPlay's map buttons yield as a touch down and up with nothing between.
+    func testAMapButtonPressYieldsUntilRecenter() {
+        var state = NavigationFollowState()
+        state.beginInteraction()
+        state.endInteraction()
+        XCTAssertFalse(state.canDriveCamera)
+        XCTAssertFalse(state.interacting)
+        state.beginInteraction()
+        state.endInteraction()
+        XCTAssertFalse(state.canDriveCamera)
+        state.recenter()
+        XCTAssertTrue(state.canDriveCamera)
+    }
+
     func testASecondGestureCancelsAPendingRecenter() {
         var state = NavigationFollowState()
         state.beginInteraction()

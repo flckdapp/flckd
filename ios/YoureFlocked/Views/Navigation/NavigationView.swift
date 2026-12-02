@@ -4,29 +4,6 @@ import SwiftUI
 @preconcurrency import FerrostarCore
 @preconcurrency import FerrostarCoreFFI
 
-/// Everything the driving screen draws, lifted out of the session.
-///
-/// A plain value rather than the controller itself. It keeps the one place
-/// that reads session state down to a handful of lines, and it is the only
-/// reason the screen can be put in a preview at all: Ferrostar's
-/// `NavigationState` has an internal initialiser, so a state cannot be built
-/// outside its own module.
-struct NavigationSnapshot {
-    var instruction: VisualInstruction?
-    var progress: TripProgress?
-    /// Qualified because MapKit's SwiftUI layer has a `UserLocation` too.
-    var userLocation: FerrostarCoreFFI.UserLocation?
-    var remainingGeometry: [CLLocationCoordinate2D] = []
-    var motionGeometry: [CLLocationCoordinate2D] = []
-    var isOnRoute = true
-    var destinationName: String = "Destination"
-    var destinationCoordinate: CLLocationCoordinate2D?
-    var cameras: [SurveillanceCamera] = []
-    var status: NavigationStatus = .quiet
-    var isMuted: Bool = false
-    var voiceEnabled: Bool = true
-}
-
 /// Turn-by-turn guidance, live.
 ///
 /// Shadows SwiftUI's long-deprecated `NavigationView`, which nothing in this
@@ -37,9 +14,10 @@ struct NavigationSnapshot {
 /// `ContentView`, and a modal presentation would cover it. A camera warning
 /// has to stay visible while navigating: that is what the app is for.
 ///
-/// This is the only type that reads `NavigationSessionController`, and it
-/// reads it and nothing else. No position is computed here, nothing is snapped
-/// to a road, nothing is spoken and nothing is fetched.
+/// This is the only phone view that reads `NavigationSessionController`, and
+/// only through `NavigationSnapshot(session:…)`, which CarPlay shares. No
+/// position is computed here, nothing is snapped to a road, nothing is spoken
+/// and nothing is fetched.
 struct NavigationView: View {
 
     @Environment(NavigationSessionController.self) private var navigationController
@@ -89,63 +67,12 @@ struct NavigationView: View {
     // MARK: - Session State
 
     private var snapshot: NavigationSnapshot {
-        let state = navigationController.state
-        var puck = state?.preferredUserLocation
-        var followsRoute = state?.currentDeviation == .noDeviation
-        if case let .navigating(_, raw, snapped, _, _, _, _, deviation, _, _, _)? = state?.tripState {
-            let choice = PuckPosition.choose(raw: raw, snapped: snapped, deviated: deviation != .noDeviation)
-            puck = choice.location
-            followsRoute = choice.followsRoute
-        }
-        return NavigationSnapshot(
-            instruction: state?.currentVisualInstruction,
-            progress: state?.currentProgress,
-            userLocation: puck,
-            remainingGeometry: remainingGeometry,
-            motionGeometry: motionGeometry,
-            isOnRoute: followsRoute,
-            destinationName: navigationController.destination?.name ?? "Destination",
-            destinationCoordinate: navigationController.destination?.coordinate,
+        NavigationSnapshot(
+            session: navigationController,
             cameras: cameras,
-            status: status,
-            isMuted: navigationController.isMuted,
-            voiceEnabled: voiceEnabled
+            voiceEnabled: voiceEnabled,
+            showsRerouteResult: showsRerouteToast
         )
-    }
-
-    /// The part of the route still ahead.
-    ///
-    /// Ferrostar already splits the route into steps and says which are left,
-    /// so this is a concatenation of what it reports rather than anything this
-    /// view works out. Until the first fix arrives there are no remaining
-    /// steps, and the whole route stands in.
-    private var remainingGeometry: [CLLocationCoordinate2D] {
-        if let steps = navigationController.state?.remainingSteps, !steps.isEmpty {
-            return steps.flatMap(\.geometry).map(\.clLocationCoordinate2D)
-        }
-        return navigationController.currentRoute?.geometry.map(\.clLocationCoordinate2D) ?? []
-    }
-
-    private var motionGeometry: [CLLocationCoordinate2D] {
-        guard let route = navigationController.currentRoute, let remaining = navigationController.state?.remainingSteps else { return [] }
-        let current = max(0, route.steps.count - remaining.count)
-        // Include the just-completed step for the presentation buffer without
-        // letting an earlier crossing of a looping route win projection.
-        return route.steps[max(0, current - 1)..<min(route.steps.count, current + 2)]
-            .flatMap(\.geometry).map(\.clLocationCoordinate2D)
-    }
-
-    private var status: NavigationStatus {
-        if navigationController.isRerouting || navigationController.state?.isCalculatingNewRoute == true {
-            return .rerouting
-        }
-        if navigationController.rerouteFailed {
-            return .rerouteFailed
-        }
-        if showsRerouteToast, let reroute = navigationController.lastReroute {
-            return .rerouted(avoided: reroute.avoidedCount, total: reroute.totalCount)
-        }
-        return .quiet
     }
 
     /// Arrival tears the session down as soon as it has the numbers, so the
