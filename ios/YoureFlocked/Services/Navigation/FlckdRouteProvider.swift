@@ -14,13 +14,24 @@ struct RoutePlanOptions: Sendable {
 
     static let avoidanceLevelKey = "avoidanceLevel"
     static let useMetricKey = DistanceUnits.storageKey
+    /// What the slider shows when nothing is stored. Preview, start and reroute
+    /// all read through this, so an untouched slider means the same level
+    /// everywhere.
+    static let defaultAvoidanceLevel = AvoidanceLevel.balanced
+
+    /// The stored level, or the slider's default when the key is absent.
+    /// `UserDefaults.integer(forKey:)` can't tell absent from 0 (Low).
+    static func storedAvoidanceLevel(_ defaults: UserDefaults = .standard) -> AvoidanceLevel {
+        (defaults.object(forKey: avoidanceLevelKey) as? Int)
+            .flatMap(AvoidanceLevel.init(rawValue:)) ?? defaultAvoidanceLevel
+    }
 
     /// `useFOV` is false and `costing` is "auto" to match `TripPlanner`: wedge
     /// avoidance lets a route pass directly behind a camera pole, so planning
     /// always keeps physical distance from the whole camera.
     static func fromDefaults(_ defaults: UserDefaults = .standard) -> RoutePlanOptions {
         RoutePlanOptions(
-            avoidanceLevel: AvoidanceLevel(rawValue: defaults.integer(forKey: avoidanceLevelKey)) ?? .balanced,
+            avoidanceLevel: storedAvoidanceLevel(defaults),
             useFOV: false,
             costing: "auto",
             useMetric: defaults.bool(forKey: useMetricKey)

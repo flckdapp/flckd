@@ -162,8 +162,7 @@ final class TripPlanner {
 
     /// The level the slider has stored, read when a plan starts.
     var avoidanceLevel: AvoidanceLevel {
-        (defaults.object(forKey: RoutePlanOptions.avoidanceLevelKey) as? Int)
-            .flatMap(AvoidanceLevel.init(rawValue:)) ?? .balanced
+        RoutePlanOptions.storedAvoidanceLevel(defaults)
     }
 
     // MARK: Dependencies and bookkeeping

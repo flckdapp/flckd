@@ -17,7 +17,7 @@ struct RouteView: View {
     // Avoidance aggressiveness (slider in the result card). Persisted so the
     // preference sticks across launches. Raw value of AvoidanceLevel; the
     // planner reads the same key when a plan starts.
-    @AppStorage(RoutePlanOptions.avoidanceLevelKey) private var avoidanceLevelRaw = AvoidanceLevel.balanced.rawValue
+    @AppStorage(RoutePlanOptions.avoidanceLevelKey) private var avoidanceLevelRaw = RoutePlanOptions.defaultAvoidanceLevel.rawValue
 
     @State private var showOfflineRoutingSheet = false
 
