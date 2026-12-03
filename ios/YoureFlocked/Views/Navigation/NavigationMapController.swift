@@ -68,9 +68,16 @@ import UIKit
     private let followingPuck = NavigationPuckView()
     private var followState = NavigationFollowState()
     private var recenterStart: (time: TimeInterval, camera: MKMapCamera)?
+    private let baseMapMargins: UIEdgeInsets
+    private var pendingCamera: MKMapCamera?
+    private var gestureBase: MKMapCamera?
+    private var pitchStart: CGPoint?
+    private var continuousPan: Task<Void, Never>?
+    private var appliedOverhang = UIEdgeInsets.zero
 
     init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
+        baseMapMargins = map.layoutMargins
         super.init(nibName: nil, bundle: nil)
         puck.title = "You"
         map.delegate = self
@@ -99,7 +106,17 @@ import UIKit
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        map.frame = NavigationCameraControls.mapFrame(in: view.bounds, obscured: obscuredInsets)
+        let frame = NavigationCameraControls.mapFrame(in: view.bounds, obscured: obscuredInsets)
+        map.frame = frame
+        // MapKit puts its logo and Legal link inside the map's layout
+        // margins. Where the map overhangs this view those would be clipped,
+        // so the margins grow by the overhang. With no overhang (the phone)
+        // the margins are left as MapKit set them.
+        let overhang = NavigationCameraControls.overhang(of: frame, in: view.bounds)
+        if overhang != .zero || appliedOverhang != .zero {
+            map.layoutMargins = NavigationCameraControls.adding(overhang, to: baseMapMargins)
+            appliedOverhang = overhang
+        }
     }
 
     // MARK: - Display Link
@@ -164,6 +181,10 @@ import UIKit
     /// True while a destination pin is on the map.
     var showsDestination: Bool { destination != nil }
 
+    /// The MapKit view's frame in this controller's view. Larger than the
+    /// view when a host covers an edge.
+    var mapViewFrame: CGRect { map.frame }
+
     /// True while the display link exists and isn't paused: the view is in a
     /// window whose scene isn't in the background.
     var isDisplayLinkRunning: Bool { link.map { !$0.isPaused } ?? false }
@@ -179,6 +200,7 @@ import UIKit
     /// Stops the display link and releases the controller from it. The map
     /// stops moving for good; make a new controller to show it again.
     func stop() {
+        endContinuousPan()
         link?.invalidate()
         link = nil
         for observer in sceneObservers { NotificationCenter.default.removeObserver(observer) }
@@ -207,6 +229,9 @@ import UIKit
     /// camera over 0.8 seconds. Waits for an active touch to end.
     func recenter() {
         guard !isFollowing else { return }
+        endContinuousPan()
+        pendingCamera = nil
+        gestureBase = nil
         isFollowing = true
         followState.recenter()
         recenterStart = (CACurrentMediaTime(), map.camera)
@@ -227,24 +252,183 @@ import UIKit
     /// Doubles the camera distance. Leaves follow mode, like a pinch.
     func zoomOut() { zoomCamera(in: false) }
 
-    /// Moves the view a quarter of its size. Leaves follow mode, like a drag.
+    /// Moves the view a quarter of the part nobody covers. Leaves follow
+    /// mode, like a drag.
+    ///
+    /// The step is a ground distance along the screen's axes, worked out from
+    /// the scale at the middle of the map, so up then down (or left then
+    /// right) lands exactly where it started even with the map pitched and
+    /// turned. Converting a screen point to the ground instead, as the first
+    /// version did, steps farther up than down under the 45-degree pitch and
+    /// drifts.
     func pan(_ direction: NavigationPanDirection) {
         yieldCamera()
-        let center = CGPoint(x: map.bounds.midX, y: map.bounds.midY)
-        let target = NavigationCameraControls.panTarget(direction, center: center, visibleSize: view.bounds.size)
-        let coordinate = map.convert(target, toCoordinateFrom: map)
-        guard CLLocationCoordinate2DIsValid(coordinate) else { return }
-        let old = map.camera
-        let camera = MKMapCamera(lookingAtCenter: coordinate, fromDistance: old.centerCoordinateDistance, pitch: old.pitch, heading: old.heading)
-        map.setCamera(camera, animated: true)
+        moveCamera(by: NavigationCameraControls.panVector(direction, visibleSize: visibleSize), animated: true)
+    }
+
+    /// Starts moving the view steadily while a CarPlay arrow is held: half a
+    /// step a second, until `endContinuousPan()`.
+    func beginContinuousPan(_ directions: [NavigationPanDirection]) {
+        endContinuousPan()
+        guard !directions.isEmpty else { return }
+        yieldCamera()
+        continuousPan = Task { @MainActor [weak self] in
+            let tick = 1.0 / 30
+            while !Task.isCancelled {
+                guard let self else { return }
+                for direction in directions {
+                    let step = NavigationCameraControls.panVector(direction, visibleSize: self.visibleSize)
+                    let fraction = NavigationCameraControls.heldPanStepsPerSecond * tick
+                    self.moveCamera(by: CGVector(dx: step.dx * fraction, dy: step.dy * fraction), animated: false)
+                }
+                do { try await Task.sleep(for: .seconds(tick)) } catch { return }
+            }
+        }
+    }
+
+    func endContinuousPan() {
+        continuousPan?.cancel()
+        continuousPan = nil
+    }
+
+    // MARK: - Touch Gestures From The Car
+
+    /// A drag on the car's screen. CarPlay reports the translation since the
+    /// drag began, so each update moves from the camera the drag started at.
+    func beginDrag() {
+        endContinuousPan()
+        yieldCamera()
+        gestureBase = cameraBase
+    }
+
+    /// The map follows the finger: dragging right shows what's to the left.
+    func drag(translation: CGPoint) {
+        guard let base = gestureBase else { return }
+        setUserCamera(Self.camera(base, movedBy: CGVector(dx: -translation.x, dy: -translation.y),
+                                  metersPerPoint: metersPerPoint(at: base)), animated: false)
+    }
+
+    /// Lets the map glide on for a fifth of a second at the release speed.
+    func endDrag(velocity: CGPoint) {
+        gestureBase = nil
+        let glide = NavigationCameraControls.glide(velocity: velocity, visibleSize: visibleSize)
+        guard glide != .zero else { return }
+        moveCamera(by: glide, animated: true)
+    }
+
+    /// A pinch, double tap or two-finger double tap. CarPlay reports the
+    /// scale since the gesture began; the point between the fingers stays
+    /// where it is on screen.
+    func beginPinch() {
+        endContinuousPan()
+        yieldCamera()
+        gestureBase = cameraBase
+    }
+
+    func pinch(scale: CGFloat, center: CGPoint) {
+        guard let base = gestureBase, scale > 0, scale.isFinite else { return }
+        let distance = NavigationCameraControls.clampedDistance(base.centerCoordinateDistance / Double(scale))
+        let before = metersPerPoint(at: base)
+        let after = before * distance / base.centerCoordinateDistance
+        let mapCenter = CGPoint(x: map.bounds.midX, y: map.bounds.midY)
+        let anchor = view.convert(center, to: map)
+        let offset = CGVector(dx: anchor.x - mapCenter.x, dy: anchor.y - mapCenter.y)
+        let shifted = NavigationCameraControls.moved(
+            base.centerCoordinate,
+            by: NavigationCameraControls.groundOffset(offset, heading: base.heading, metersPerPoint: before - after))
+        setUserCamera(MKMapCamera(lookingAtCenter: shifted, fromDistance: distance, pitch: base.pitch, heading: base.heading),
+                      animated: false)
+    }
+
+    func endGesture() {
+        gestureBase = nil
+        pitchStart = nil
+    }
+
+    /// Two fingers turning. CarPlay reports the rotation since the gesture
+    /// began, clockwise positive; the map turns with the fingers.
+    func beginRotation() {
+        endContinuousPan()
+        yieldCamera()
+        gestureBase = cameraBase
+    }
+
+    func rotate(by radians: CGFloat) {
+        guard let base = gestureBase, radians.isFinite else { return }
+        let heading = NavigationCameraControls.rotatedHeading(base.heading, byRadians: Double(radians))
+        setUserCamera(MKMapCamera(lookingAtCenter: base.centerCoordinate, fromDistance: base.centerCoordinateDistance,
+                                  pitch: base.pitch, heading: heading), animated: false)
+    }
+
+    /// Two fingers sliding up or down. CarPlay reports only where the fingers
+    /// are, so the tilt follows how far they have moved since the first
+    /// report: up tilts towards the horizon, as in Maps.
+    func beginPitch() {
+        endContinuousPan()
+        yieldCamera()
+        gestureBase = cameraBase
+        pitchStart = nil
+    }
+
+    func pitch(center: CGPoint) {
+        guard let base = gestureBase else { return }
+        let start = pitchStart ?? center
+        pitchStart = start
+        let pitch = NavigationCameraControls.pitched(base.pitch, fingersMovedUpBy: Double(start.y - center.y))
+        setUserCamera(MKMapCamera(lookingAtCenter: base.centerCoordinate, fromDistance: base.centerCoordinateDistance,
+                                  pitch: pitch, heading: base.heading), animated: false)
+    }
+
+    // MARK: - Camera Moves
+
+    /// The camera the map is showing or animating to.
+    var cameraTarget: MKMapCamera { cameraBase }
+
+    /// The camera the map is showing right now.
+    var shownCamera: MKMapCamera { map.camera }
+
+    /// What the driver can see of the map: the view less the covered edges.
+    private var visibleSize: CGSize {
+        view.bounds.inset(by: NavigationCameraControls.clean(obscuredInsets)).size
+    }
+
+    /// The camera the next move starts from: the one an animation is heading
+    /// for, if one is running, so quick presses add up instead of starting
+    /// from wherever the animation had got to.
+    private var cameraBase: MKMapCamera { pendingCamera ?? map.camera }
+
+    private func setUserCamera(_ camera: MKMapCamera, animated: Bool) {
+        pendingCamera = animated ? camera : nil
+        map.setCamera(camera, animated: animated)
+    }
+
+    private func moveCamera(by vector: CGVector, animated: Bool) {
+        let base = cameraBase
+        setUserCamera(Self.camera(base, movedBy: vector, metersPerPoint: metersPerPoint(at: base)), animated: animated)
+    }
+
+    private static func camera(_ base: MKMapCamera, movedBy vector: CGVector, metersPerPoint: Double) -> MKMapCamera {
+        let center = NavigationCameraControls.moved(
+            base.centerCoordinate,
+            by: NavigationCameraControls.groundOffset(vector, heading: base.heading, metersPerPoint: metersPerPoint))
+        return MKMapCamera(lookingAtCenter: center, fromDistance: base.centerCoordinateDistance,
+                           pitch: base.pitch, heading: base.heading)
+    }
+
+    /// Metres per point across the middle of the map for `camera`, from the
+    /// camera's distance alone, so every step taken from the same camera
+    /// covers the same ground whatever the map is doing mid-animation.
+    private func metersPerPoint(at camera: MKMapCamera) -> Double {
+        NavigationCameraControls.metersPerPoint(distance: camera.centerCoordinateDistance, viewHeight: Double(map.bounds.height))
     }
 
     private func zoomCamera(in zoomingIn: Bool) {
+        endContinuousPan()
         yieldCamera()
-        let old = map.camera
+        let old = cameraBase
         let distance = NavigationCameraControls.zoomedDistance(old.centerCoordinateDistance, zoomingIn: zoomingIn)
         let camera = MKMapCamera(lookingAtCenter: old.centerCoordinate, fromDistance: distance, pitch: old.pitch, heading: old.heading)
-        map.setCamera(camera, animated: true)
+        setUserCamera(camera, animated: true)
     }
 
     /// A map button takes the camera the way a touch does: touch down, then up
@@ -371,6 +555,14 @@ import UIKit
     }
 
     // MARK: - Touches
+
+    func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+        // An interrupted animation also ends here; only forget the target
+        // once the camera has reached it.
+        if let pending = pendingCamera, NavigationCameraControls.sameCamera(mapView.camera, pending) {
+            pendingCamera = nil
+        }
+    }
 
     func mapView(_ mapView: MKMapView, regionWillChangeAnimated animated: Bool) {
         if followState.following, mapGestureIsActive(mapView) { beginInteraction() }

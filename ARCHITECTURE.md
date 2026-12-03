@@ -930,13 +930,32 @@ feed and the map's display link and drops both.
 **The map.** `CarPlayMapViewController` hosts a `NavigationMapController`
 with no compass and no touch observer, and draws nothing else: Apple lets a
 navigation app's CarPlay window draw only the map, so buttons, turn cards
-and alerts belong to templates. It keeps the car in the middle of what the
-window's safe area and the template's map buttons
-(`CPWindow.mapButtonSafeAreaLayoutGuide`) leave uncovered, recomputed on
-every layout pass; an empty hidden view pinned to that guide makes a change
-to it lay the view out again. Light and dark follow the car
+and alerts belong to templates. Light and dark follow the car
 (`CPTemplateApplicationScene.contentStyle` and `contentStyleDidChange`)
 through `overrideUserInterfaceStyle`, not the phone.
+
+The car stays in the middle of what's uncovered, and that point must not
+move when the buttons or the navigation bar come and go (`CarPlayMapInsets`).
+Measured in CarPlay Simulator at the Standard preset (a 425 x 255 point
+window at 2x): the window's safe area is the dock on the left (49) plus
+either the button column on the right (40) while the navigation bar is
+hidden, or the bar on top (44) and nothing on the right while it shows. The
+bar appears whenever the driver touches anything, so following the safe area
+moved the car 20 points sideways and 22 down on every press. The top inset
+is therefore ignored (the bar never reaches the car in the middle), the
+column's edge uses the column's width, and the other edges follow the safe
+area: the dock now, the guidance cards once guidance runs. The column's
+width comes from `CPWindow.mapButtonSafeAreaLayoutGuide`, through an empty
+hidden view pinned to it. The guide is a strip above the buttons (x 385,
+width 36, its height following the button stack), not the free part of the
+map; the first version read it as the free part, which put the car at the
+screen's trailing edge. The column runs from the guide's inner edge to the
+screen's edge, is measured once per screen size and held, and is 40 points
+until measured. A dock on the column's side wider than the column still
+counts. MapKit centres its camera on its view, so the map is
+made larger than the screen on the side opposite what's covered; its layout
+margins grow by the same overhang so the Apple logo and Legal link stay on
+screen.
 
 **Feeding it.** `CarPlayMapFeed` builds the snapshot inside
 `withObservationTracking`, which registers exactly what the snapshot read;
@@ -953,11 +972,41 @@ has none, since the car keeps one map across trips, and hides the puck until
 the first fix.
 
 **Map buttons.** Zoom in, zoom out, recenter (only while not following) and
-pan, in that order. The template shows at most four, and two while panning,
-dropping from the end; the pan button hides while panning, so zoom stays.
-Pan calls `showPanningInterface`; `mapTemplate(_:panWith:)` moves the map a
-step per arrow (two for a diagonal). Recenter leaves panning mode. Touch
-gesture callbacks aren't used.
+pan, in that order, and they stay on screen (`hidesButtonsWithNavigationBar`
+is off; by default they vanish with the navigation bar after a few idle
+seconds). Panning mode shows at most two map buttons, dropping visible ones
+from the end, and the system gives it no way out: `CPMapTemplate.h` requires
+the app to put one in the navigation bar. So while panning, recenter and pan
+hide (zoom in and out remain), a trailing "Done" button in the navigation bar
+calls `dismissPanningInterface`, and the bar stops auto-hiding so that button
+can't disappear; outside panning the bar is empty and auto-hides.
+An arrow press (`mapTemplate(_:panWith:)`) moves the map a quarter of the
+uncovered area, two steps for a diagonal, and holding an arrow
+(`panBeganWith`/`panEndedWith`) moves it steadily at two steps a second. A step is a ground distance along the screen's axes
+(the camera distance times MapKit's fixed field of view, over the view's
+height, rotated by the camera's heading), not a screen point converted to
+the ground: under the 45-degree pitch that conversion stepped farther up
+than down, and quick presses started from wherever an animation had got to,
+so two lefts and two rights didn't come back. Each move now starts from the
+camera the last animation is heading for, and opposite steps cancel exactly.
+
+Cars with touchscreens can also move the map directly, through the
+template's gesture callbacks (the window itself gets no touches): drag, with
+a short glide on release; pinch, double tap and two-finger double tap, which
+keep the point between the fingers in place; two-finger turn; and two-finger
+slide to tilt, up to 60 degrees. The last four are iOS 26. CarPlay doesn't
+say whether a drag's translation, a pinch's scale and a turn's rotation are
+totals since the gesture began or steps; the map treats them as totals, as
+UIKit's recognizers report, and Debug builds log them (`carplay.gesture`) to
+check. Every control and gesture leaves follow mode, as a pinch does on the
+phone, and recenter brings it back. Zoom keeps the point at the focus (the
+car, if it was following) where it is.
+
+The follow camera is the phone's: 450 m and up with speed, pitch 45°. MapKit
+fixes the vertical field of view, so the same distance shows the same ground
+ahead on a 240-point-tall car screen as on the phone, at about 1 m per point
+instead of 0.3. That keeps the look-ahead the speed curve was tuned for, so
+the constants are unchanged.
 
 **Lifecycle with two scenes.** With a scene-based app, `UIApplication`'s
 active and background notifications describe the app as a whole, and
@@ -976,9 +1025,22 @@ window.
 
 Debug builds log the launch order under unified logging category `launch`
 (`CarPlayLaunchLog`): `App.init`, `AppServices`, `didFinishLaunching`, every
-scene's connection and activation changes, the app-wide notifications, and
-the car window's screen. It holds fixed labels, scene roles, states and
-screen sizes only, and is compiled out of Release.
+scene's connection and activation changes, the app-wide notifications, the
+car window's screen, and the car map's layout (bounds, safe area, button
+guide, insets, map frame) whenever it changes. The same lines go to
+`Library/Caches/carplay-launch.log` in the app's container, because an app
+the car launched on a locked phone has no console:
+`xcrun devicectl device copy from --domain-type appDataContainer
+--domain-identifier io.vws.app.flckd --source Library/Caches/carplay-launch.log`.
+Posting the Darwin notification `io.vws.app.flckd.debug.carPlayButtonScript`
+(`xcrun devicectl device notification post --name …`) presses the CarPlay map
+buttons on an eight-second timer, so layout can be checked from car-screen
+captures without touching the car. The iOS Simulator can't show a CarPlay
+screen, so the launch argument `-carPlayPreview` replaces the phone's window
+with the CarPlay map controller at each of Apple's four CarPlay Simulator
+presets, with the dock and button column simulated and the same button
+actions on a timer (`CarPlayPreview`). It holds fixed labels, scene roles,
+states and sizes only, and is compiled out of Release.
 
 ### Routing diagnostics are debug-only, and enforced
 

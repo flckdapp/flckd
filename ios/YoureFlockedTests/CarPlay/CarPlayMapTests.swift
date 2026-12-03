@@ -15,15 +15,34 @@ final class CarPlayMapControlsTests: XCTestCase {
         XCTAssertEqual(CarPlayMapButton.allCases, [.zoomIn, .zoomOut, .recenter, .pan])
     }
 
-    func testRecenterShowsOnlyWhenNotFollowingAndPanHidesWhilePanning() {
+    func testRecenterShowsOnlyWhenNotFollowingAndNeitherItNorPanShowWhilePanning() {
         for following in [true, false] {
             for panning in [true, false] {
                 XCTAssertFalse(CarPlayMapButton.zoomIn.isHidden(following: following, panning: panning))
                 XCTAssertFalse(CarPlayMapButton.zoomOut.isHidden(following: following, panning: panning))
-                XCTAssertEqual(CarPlayMapButton.recenter.isHidden(following: following, panning: panning), following)
+                XCTAssertEqual(CarPlayMapButton.recenter.isHidden(following: following, panning: panning), following || panning)
                 XCTAssertEqual(CarPlayMapButton.pan.isHidden(following: following, panning: panning), panning)
             }
         }
+    }
+
+    /// Panning shows at most two map buttons, dropping visible ones from the
+    /// end; the two left must be the zoom buttons.
+    func testPanningLeavesExactlyTheTwoZoomButtonsVisible() {
+        for following in [true, false] {
+            let visible = CarPlayMapButton.allCases.filter { !$0.isHidden(following: following, panning: true) }
+            XCTAssertEqual(visible, [.zoomIn, .zoomOut])
+        }
+    }
+
+    // MARK: - Navigation Bar
+
+    func testDoneIsTheWayOutOfPanningAndTheBarStaysWhileItIsNeeded() {
+        XCTAssertEqual(CarPlayNavigationBar.trailingButtons(panning: true), [.done])
+        XCTAssertEqual(CarPlayNavigationBar.trailingButtons(panning: false), [])
+        XCTAssertEqual(CarPlayNavigationBar.Button.done.title, "Done")
+        XCTAssertFalse(CarPlayNavigationBar.automaticallyHides(panning: true))
+        XCTAssertTrue(CarPlayNavigationBar.automaticallyHides(panning: false))
     }
 
     func testEveryButtonHasASystemSymbol() {
@@ -58,33 +77,139 @@ final class CarPlayMapControlsTests: XCTestCase {
 
     // MARK: - Insets
 
-    private let bounds = CGRect(x: 0, y: 0, width: 800, height: 480)
+    /// Apple's CarPlay Simulator presets, in points, with the dock where
+    /// CarPlay puts it. Standard's window is what CarPlay Simulator reported
+    /// (425 x 255, dock 49); the others are the preset sizes at their scale.
+    private static let presets: [(name: String, size: CGSize, dock: UIEdgeInsets)] = [
+        ("Minimum 748x456@2x", CGSize(width: 374, height: 228), UIEdgeInsets(top: 0, left: 49, bottom: 0, right: 0)),
+        ("Standard (measured)", CGSize(width: 425, height: 255), UIEdgeInsets(top: 0, left: 49, bottom: 0, right: 0)),
+        ("Widescreen 1920x720@3x", CGSize(width: 640, height: 240), UIEdgeInsets(top: 0, left: 49, bottom: 0, right: 0)),
+        ("Portrait 900x1200@3x", CGSize(width: 300, height: 400), UIEdgeInsets(top: 0, left: 0, bottom: 49, right: 0)),
+    ]
 
-    func testWithoutTheButtonGuideOnlyTheSafeAreaCounts() {
-        let safe = UIEdgeInsets(top: 10, left: 120, bottom: 0, right: 0)
-        XCTAssertEqual(CarPlayMapControls.obscuredInsets(bounds: bounds, safeArea: safe, unobscured: nil), safe)
+    /// Measured: the column runs 40 points in from the right edge.
+    private static let column: CGFloat = 40
+
+    /// What CarPlay Simulator reported as the bar and buttons came and went,
+    /// in order: the guide before layout, then a strip above three, four and
+    /// two buttons, with the safe area switching between the column on the
+    /// right (bar hidden) and the bar on top (bar showing).
+    private static func states(in bounds: CGRect, dock: UIEdgeInsets) -> [(safe: UIEdgeInsets, guide: CGRect?)] {
+        let hidden = UIEdgeInsets(top: dock.top, left: dock.left, bottom: dock.bottom, right: column)
+        let showing = UIEdgeInsets(top: 44, left: dock.left, bottom: dock.bottom, right: 0)
+        let strip = { (top: CGFloat, height: CGFloat) -> CGRect in
+            CGRect(x: bounds.maxX - column, y: top, width: column - 4, height: height)
+        }
+        return [
+            (.zero, CGRect(x: 0, y: 0, width: bounds.width - 4, height: 0)),
+            (.zero, strip(0, 83)),
+            (hidden, strip(0, 83)),
+            (hidden, strip(0, 127)),
+            (UIEdgeInsets(top: 44, left: dock.left, bottom: dock.bottom, right: column), strip(44, 127)),
+            (showing, strip(44, 87.5)),
+            (showing, strip(0, 127)),
+            (hidden, strip(0, 83)),
+            (hidden, nil),
+        ]
     }
 
-    func testMapButtonsCoverTheTrailingColumn() {
-        let clear = CGRect(x: 0, y: 0, width: 720, height: 480)
-        let insets = CarPlayMapControls.obscuredInsets(bounds: bounds, safeArea: .zero, unobscured: clear)
-        XCTAssertEqual(insets, UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 80))
+    func testInsetsHoldStillWhileTheBarAndButtonsComeAndGoAtEveryPreset() {
+        for preset in Self.presets {
+            let bounds = CGRect(origin: .zero, size: preset.size)
+            var insets = CarPlayMapInsets()
+            let results = Self.states(in: bounds, dock: preset.dock).map {
+                insets.insets(bounds: bounds, safeArea: $0.safe, buttonGuide: $0.guide, rightToLeft: false)
+            }
+            // The first layout, before the dock arrives, is the only other value.
+            let settled = results.dropFirst(2)
+            XCTAssertEqual(Set(settled.map { "\($0)" }).count, 1, preset.name)
+            XCTAssertEqual(settled.first, UIEdgeInsets(top: 0, left: preset.dock.left, bottom: preset.dock.bottom, right: Self.column),
+                           preset.name)
+            XCTAssertEqual(insets.columnWidth, Self.column, preset.name)
+            XCTAssertEqual(insets.columnOnLeft, false, preset.name)
+        }
     }
 
-    func testEachEdgeTakesWhicheverCoversMore() {
-        let safe = UIEdgeInsets(top: 40, left: 120, bottom: 0, right: 0)
-        let clear = CGRect(x: 100, y: 20, width: 620, height: 440)
-        let insets = CarPlayMapControls.obscuredInsets(bounds: bounds, safeArea: safe, unobscured: clear)
-        XCTAssertEqual(insets, UIEdgeInsets(top: 40, left: 120, bottom: 20, right: 80))
+    /// The car sits in the middle of the uncovered part, clear of the dock
+    /// and the button column by more than the 34-point puck.
+    func testTheCarIsCentredBetweenTheDockAndTheButtonsAtEveryPreset() {
+        for preset in Self.presets {
+            let bounds = CGRect(origin: .zero, size: preset.size)
+            var insets = CarPlayMapInsets()
+            for state in Self.states(in: bounds, dock: preset.dock).dropFirst(2) {
+                let obscured = insets.insets(bounds: bounds, safeArea: state.safe, buttonGuide: state.guide, rightToLeft: false)
+                let frame = NavigationCameraControls.mapFrame(in: bounds, obscured: obscured)
+                let focus = CGPoint(x: frame.midX, y: frame.midY)
+                XCTAssertEqual(focus.x, (preset.dock.left + bounds.maxX - Self.column) / 2, accuracy: 0.5, preset.name)
+                XCTAssertEqual(focus.y, (bounds.maxY - preset.dock.bottom) / 2, accuracy: 0.5, preset.name)
+                XCTAssertLessThanOrEqual(focus.x + 17, bounds.maxX - Self.column, preset.name)
+                XCTAssertGreaterThanOrEqual(focus.x - 17, preset.dock.left, preset.name)
+                // Below the 44-point navigation bar when it shows.
+                XCTAssertGreaterThanOrEqual(focus.y - 17, 44, preset.name)
+                XCTAssertTrue(frame.contains(bounds), preset.name)
+            }
+        }
+    }
+
+    func testBeforeMeasuringTheFallbackColumnIsUsed() {
+        let bounds = CGRect(x: 0, y: 0, width: 425, height: 255)
+        var insets = CarPlayMapInsets()
+        XCTAssertEqual(insets.insets(bounds: bounds, safeArea: UIEdgeInsets(top: 44, left: 49, bottom: 0, right: 0),
+                                     buttonGuide: nil, rightToLeft: false),
+                       UIEdgeInsets(top: 0, left: 49, bottom: 0, right: CarPlayMapInsets.fallbackColumnWidth))
+        // The free-area reading of a guide is too wide to be a column.
+        let freeArea = CGRect(x: 49, y: 0, width: 336, height: 255)
+        _ = insets.insets(bounds: bounds, safeArea: .zero, buttonGuide: freeArea, rightToLeft: false)
+        XCTAssertNil(insets.columnWidth)
+    }
+
+    func testTheDockAndGuidanceCardsAreFollowedAndANewSizeMeasuresAgain() {
+        var insets = CarPlayMapInsets()
+        let bounds = CGRect(x: 0, y: 0, width: 425, height: 255)
+        let strip = CGRect(x: 385, y: 0, width: 36, height: 83)
+        _ = insets.insets(bounds: bounds, safeArea: UIEdgeInsets(top: 0, left: 49, bottom: 0, right: 40),
+                          buttonGuide: strip, rightToLeft: false)
+        // Guidance cards on the leading side arrive as safe area.
+        let carded = insets.insets(bounds: bounds, safeArea: UIEdgeInsets(top: 0, left: 180, bottom: 0, right: 40),
+                                   buttonGuide: nil, rightToLeft: false)
+        XCTAssertEqual(carded, UIEdgeInsets(top: 0, left: 180, bottom: 0, right: 40))
+
+        let wide = CGRect(x: 0, y: 0, width: 640, height: 240)
+        let wideStrip = CGRect(x: 590, y: 0, width: 46, height: 100)
+        XCTAssertEqual(insets.insets(bounds: wide, safeArea: .zero, buttonGuide: wideStrip, rightToLeft: false).right, 50)
+    }
+
+    /// A dock on the column's side, wider than the column, still counts.
+    func testADockOnTheButtonSideWins() {
+        var insets = CarPlayMapInsets()
+        let bounds = CGRect(x: 0, y: 0, width: 425, height: 255)
+        let strip = CGRect(x: 385, y: 0, width: 36, height: 83)
+        XCTAssertEqual(insets.insets(bounds: bounds, safeArea: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 90),
+                                     buttonGuide: strip, rightToLeft: false).right, 90)
+    }
+
+    /// The guide says which side the buttons are on; the layout direction is
+    /// only the guess before it does.
+    func testAColumnOnTheLeftIsFoundFromTheGuide() {
+        var insets = CarPlayMapInsets()
+        let bounds = CGRect(x: 0, y: 0, width: 425, height: 255)
+        XCTAssertEqual(insets.insets(bounds: bounds, safeArea: .zero, buttonGuide: nil, rightToLeft: true).left,
+                       CarPlayMapInsets.fallbackColumnWidth)
+        let strip = CGRect(x: 4, y: 0, width: 36, height: 83)
+        let result = insets.insets(bounds: bounds, safeArea: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 49),
+                                   buttonGuide: strip, rightToLeft: false)
+        XCTAssertEqual(result, UIEdgeInsets(top: 0, left: 40, bottom: 0, right: 49))
+        XCTAssertEqual(insets.columnOnLeft, true)
     }
 
     func testImpossibleValuesAreIgnored() {
+        let bounds = CGRect(x: 0, y: 0, width: 425, height: 255)
+        var insets = CarPlayMapInsets()
         let safe = UIEdgeInsets(top: -5, left: .nan, bottom: .infinity, right: 0)
-        XCTAssertEqual(CarPlayMapControls.obscuredInsets(bounds: bounds, safeArea: safe, unobscured: .zero), .zero)
-        XCTAssertEqual(CarPlayMapControls.obscuredInsets(bounds: bounds, safeArea: .zero, unobscured: .null), .zero)
-        // A guide wider than the view doesn't produce negative insets.
-        let wide = CGRect(x: -10, y: -10, width: 900, height: 600)
-        XCTAssertEqual(CarPlayMapControls.obscuredInsets(bounds: bounds, safeArea: .zero, unobscured: wide), .zero)
+        XCTAssertEqual(insets.insets(bounds: bounds, safeArea: safe, buttonGuide: .null, rightToLeft: false),
+                       UIEdgeInsets(top: 0, left: 0, bottom: 0, right: CarPlayMapInsets.fallbackColumnWidth))
+        XCTAssertNil(CarPlayMapInsets.column(bounds: bounds, guide: .infinite))
+        XCTAssertNil(CarPlayMapInsets.column(bounds: .zero, guide: CGRect(x: 0, y: 0, width: 1, height: 1)))
     }
 }
 
@@ -256,8 +381,9 @@ final class CarPlaySceneSetupTests: XCTestCase {
         XCTAssertTrue(feed.isRunning)
         XCTAssertFalse(controller.map.configuration.showsCompass)
         XCTAssertFalse(controller.map.configuration.observesTouches)
-        // Not in a CarPlay window: no guide, no safe area, nothing covered.
-        XCTAssertEqual(controller.map.obscuredInsets, .zero)
+        // Not in a CarPlay window: no guide, so only the fallback button column.
+        XCTAssertEqual(controller.map.obscuredInsets,
+                       UIEdgeInsets(top: 0, left: 0, bottom: 0, right: CarPlayMapInsets.fallbackColumnWidth))
 
         controller.stop()
         XCTAssertFalse(feed.isRunning)

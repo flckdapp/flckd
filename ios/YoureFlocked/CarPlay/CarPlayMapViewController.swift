@@ -10,10 +10,10 @@ import UIKit
 /// and alerts belong to `CPMapTemplate`.
 ///
 /// It keeps the car in the middle of the part of the screen nothing covers:
-/// the window's safe area and the area clear of the template's map buttons
-/// (`CPWindow.mapButtonSafeAreaLayoutGuide`). An empty, hidden view is pinned
-/// to that guide so a change to it lays this view out again, and the insets
-/// are recomputed on every layout pass.
+/// inside the window's safe area and clear of the map buttons' column
+/// (`CarPlayMapInsets`). An empty, hidden view is pinned to
+/// `CPWindow.mapButtonSafeAreaLayoutGuide` so the column can be measured, and
+/// the insets are recomputed on every layout pass.
 ///
 /// Call `stop()` when the scene disconnects: the map's display link retains
 /// the map controller.
@@ -24,6 +24,7 @@ final class CarPlayMapViewController: UIViewController {
     private let feed: CarPlayMapFeed
     private let guideTracker = UIView()
     private var guideConstraints: [NSLayoutConstraint] = []
+    private var insets = CarPlayMapInsets()
 
     init(feed: CarPlayMapFeed) {
         self.feed = feed
@@ -97,9 +98,18 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     private func updateObscuredInsets() {
-        let unobscured = guideConstraints.isEmpty ? nil : guideTracker.frame
-        map.obscuredInsets = CarPlayMapControls.obscuredInsets(
-            bounds: view.bounds, safeArea: view.safeAreaInsets, unobscured: unobscured)
+        let guide = guideConstraints.isEmpty ? nil : guideTracker.frame
+        map.obscuredInsets = insets.insets(
+            bounds: view.bounds, safeArea: view.safeAreaInsets, buttonGuide: guide,
+            rightToLeft: view.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+        #if DEBUG
+        let windowGuide = (view.window as? CPWindow)?.mapButtonSafeAreaLayoutGuide.layoutFrame
+        CarPlayLaunchLog.carPlayLayout(
+            "bounds=\(view.bounds) viewSafe=\(view.safeAreaInsets) windowSafe=\(view.window?.safeAreaInsets ?? .zero) "
+            + "window=\(view.window?.bounds ?? .zero) guide=\(windowGuide.map { "\($0)" } ?? "nil") tracker=\(guideTracker.frame) "
+            + "column=\(insets.columnWidth.map { "\($0)" } ?? "fallback") "
+            + "obscured=\(map.obscuredInsets) mapView=\(map.mapViewFrame) direction=\(view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? "rtl" : "ltr")")
+        #endif
     }
 }
 

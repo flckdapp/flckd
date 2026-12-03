@@ -80,41 +80,54 @@ struct YoureFlockedApp: App {
         #endif
     }
 
+    /// The phone's window: the tabs, with the splash over them at launch.
+    private var phoneRoot: some View {
+        ZStack {
+            ContentView()
+                .environment(services.locationManager)
+                .environment(services.cameraStore)
+                .environment(services.notificationManager)
+                .environment(services.liveActivityManager)
+                .environment(services.proximityEngine)
+                .environment(services.navigationController)
+                .environment(services.offlineUpdater)
+                .environment(services.proximityMonitor)
+                .environment(services.tripPlanner)
+
+            if showSplash {
+                SplashView()
+                    .transition(.opacity)
+                    .zIndex(1)
+            }
+        }
+        .preferredColorScheme(AppAppearance.stored(appearanceRaw).colorScheme)
+        .task { @MainActor in
+            await services.handleLaunchLiveActivity()
+            try? await Task.sleep(for: .seconds(1.2))
+            withAnimation(.easeOut(duration: 0.4)) {
+                showSplash = false
+            }
+        }
+        .onChange(of: locationManager.isTracking) { _, isTracking in
+            if isTracking {
+                liveActivityManager.startActivity(alertRadius: locationManager.alertRadius)
+            } else {
+                Task { await liveActivityManager.endActivity() }
+            }
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
-            ZStack {
-                ContentView()
-                    .environment(services.locationManager)
-                    .environment(services.cameraStore)
-                    .environment(services.notificationManager)
-                    .environment(services.liveActivityManager)
-                    .environment(services.proximityEngine)
-                    .environment(services.navigationController)
-                    .environment(services.offlineUpdater)
-                    .environment(services.proximityMonitor)
-                    .environment(services.tripPlanner)
-
-                if showSplash {
-                    SplashView()
-                        .transition(.opacity)
-                        .zIndex(1)
-                }
+            #if DEBUG
+            if CarPlayPreview.isRequested {
+                CarPlayPreviewView().ignoresSafeArea()
+            } else {
+                phoneRoot
             }
-            .preferredColorScheme(AppAppearance.stored(appearanceRaw).colorScheme)
-            .task { @MainActor in
-                await services.handleLaunchLiveActivity()
-                try? await Task.sleep(for: .seconds(1.2))
-                withAnimation(.easeOut(duration: 0.4)) {
-                    showSplash = false
-                }
-            }
-            .onChange(of: locationManager.isTracking) { _, isTracking in
-                if isTracking {
-                    liveActivityManager.startActivity(alertRadius: locationManager.alertRadius)
-                } else {
-                    Task { await liveActivityManager.endActivity() }
-                }
-            }
+            #else
+            phoneRoot
+            #endif
         }
         .modelContainer(for: [CachedCamera.self])
     }

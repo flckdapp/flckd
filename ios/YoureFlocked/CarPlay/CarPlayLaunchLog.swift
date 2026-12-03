@@ -20,13 +20,92 @@ enum CarPlayLaunchLog {
     /// For `App.init` and `AppServices`, which may run before UIKit has made
     /// the `UIApplication`, so nothing here touches it.
     static func early(_ event: String) {
-        log.notice("launch \(event, privacy: .public) uptime=\(ProcessInfo.processInfo.systemUptime, format: .fixed(precision: 3), privacy: .public)")
+        emit("launch \(event) uptime=\(String(format: "%.3f", ProcessInfo.processInfo.systemUptime))")
     }
 
     static func event(_ event: String, _ detail: String = "") {
         let application = UIApplication.shared
-        log.notice("launch \(event, privacy: .public) app=\(name(of: application.applicationState), privacy: .public) protectedData=\(application.isProtectedDataAvailable, privacy: .public) scenes=[\(sceneSummary(), privacy: .public)] \(detail, privacy: .public)")
+        emit("launch \(event) app=\(name(of: application.applicationState)) protectedData=\(application.isProtectedDataAvailable) scenes=[\(sceneSummary())] \(detail)")
     }
+
+    /// The car map's layout inputs and result, logged when any of them
+    /// changes: view bounds, the window's safe area, the map-button guide's
+    /// frame, the insets the map is given and the map view's frame.
+    static func carPlayLayout(_ text: String) {
+        guard text != lastLayout else { return }
+        lastLayout = text
+        event("carplay.layout", text)
+    }
+
+    private static var lastLayout = ""
+
+    /// CarPlay touch gesture reports, so the owner's drags and pinches show
+    /// whether CarPlay's translation, scale and rotation are totals since the
+    /// gesture began (as the map assumes) or steps. At most five a second.
+    static func carPlayGesture(_ text: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastGesture >= 0.2 else { return }
+        lastGesture = now
+        event("carplay.gesture", text)
+    }
+
+    private static var lastGesture: TimeInterval = 0
+
+    /// Unified logging, plus a file in the app's caches that `devicectl
+    /// device copy from --domain-type appDataContainer` can fetch: an app the
+    /// car launched on a locked phone has no console to read. The file starts
+    /// over with each process.
+    private static func emit(_ line: String) {
+        log.notice("\(line, privacy: .public)")
+        let stamped = "\(String(format: "%.3f", ProcessInfo.processInfo.systemUptime)) \(line)\n"
+        guard let url = logFileURL, let data = stamped.data(using: .utf8) else { return }
+        do {
+            if !startedFile {
+                startedFile = true
+                try data.write(to: url, options: .atomic)
+                return
+            }
+            // FileHandle closes itself on release if a write throws first.
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: data)
+            try handle.close()
+        } catch {
+            log.error("launch log file not written: \(String(describing: type(of: error)), privacy: .public)")
+        }
+    }
+
+    private static var startedFile = false
+
+    /// `Library/Caches/carplay-launch.log` in the app's container.
+    static var logFileURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("carplay-launch.log")
+    }
+
+    // MARK: - Darwin Notification Trigger
+
+    /// Posted by `devicectl device notification post --name` to make the
+    /// CarPlay scene run its button script.
+    static let buttonScriptDarwinName = "io.vws.app.flckd.debug.carPlayButtonScript"
+    static let buttonScriptRequested = Notification.Name("CarPlayButtonScriptRequested")
+
+    /// Forwards the Darwin notification to `NotificationCenter` on the main
+    /// queue, where the scene delegate listens.
+    static func installButtonScriptTrigger() {
+        guard !installedTrigger else { return }
+        installedTrigger = true
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), nil,
+            { _, _, _, _, _ in
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: CarPlayLaunchLog.buttonScriptRequested, object: nil)
+                }
+            },
+            buttonScriptDarwinName as CFString, nil, .deliverImmediately)
+    }
+
+    private static var installedTrigger = false
 
     /// Scene connections and activation changes for every scene, the phone's
     /// (which SwiftUI owns) and the car's alike, plus the app-wide

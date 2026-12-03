@@ -4,15 +4,17 @@ import UIKit
 /// The CarPlay map's buttons, in the order `CPMapTemplate.mapButtons` takes
 /// them.
 ///
-/// The template shows at most four buttons, and only two while the panning
-/// interface is up, dropping visible buttons from the end of the array. Zoom
-/// comes first so it survives into panning mode; the pan button hides itself
-/// while panning, since the template brings its own button to leave it.
+/// `CPMapTemplate.h`: the template displays at most four map buttons, and
+/// while the panning interface is up at most two, hiding visible ones from
+/// the end of the array. The system gives panning mode no way out; the app
+/// must put a button in the navigation bar (`CarPlayNavigationBar`). So in
+/// panning mode recenter and pan hide themselves and the two zoom buttons,
+/// first in the array, are the two that stay.
 enum CarPlayMapButton: CaseIterable {
     case zoomIn, zoomOut, recenter, pan
 
-    /// SF Symbols that ship with iOS, drawn as template images so CarPlay
-    /// tints them for the car's light or dark appearance.
+    /// SF Symbols that ship with iOS, as template images. `CPMapButton.h`:
+    /// the focused image is made from the image's alpha.
     var symbolName: String {
         switch self {
         case .zoomIn: return "plus.magnifyingglass"
@@ -28,13 +30,117 @@ enum CarPlayMapButton: CaseIterable {
     }
 
     /// Recenter only means something once the driver has moved the map, as
-    /// on the phone. Pan is pointless while panning.
+    /// on the phone. Neither recenter nor pan is shown while panning.
     func isHidden(following: Bool, panning: Bool) -> Bool {
         switch self {
         case .zoomIn, .zoomOut: return false
-        case .recenter: return following
+        case .recenter: return following || panning
         case .pan: return panning
         }
+    }
+}
+
+/// The map template's navigation bar.
+///
+/// Empty except in panning mode, where `CPMapTemplate.h` requires the app to
+/// provide the button that leaves it. "Done" goes on the trailing side, where
+/// iOS puts the button that finishes a mode.
+enum CarPlayNavigationBar {
+
+    enum Button: Equatable {
+        case done
+
+        var title: String {
+            switch self {
+            case .done: return "Done"
+            }
+        }
+    }
+
+    static func trailingButtons(panning: Bool) -> [Button] {
+        panning ? [.done] : []
+    }
+
+    /// Outside panning the bar is empty, so letting it hide changes nothing.
+    /// While panning it holds the only way out, so it stays on screen.
+    static func automaticallyHides(panning: Bool) -> Bool {
+        !panning
+    }
+}
+
+/// The edges of the car's screen the driving map treats as covered, kept
+/// steady while the map buttons and the navigation bar come and go.
+///
+/// Measured in CarPlay Simulator at the Standard preset (425 x 255 points):
+/// the window's safe area is the dock on the left (49) plus either the
+/// button column on the right (40) while the navigation bar is hidden, or the
+/// navigation bar on top (44) and nothing on the right while it shows. The
+/// bar shows whenever the driver touches anything and hides a few seconds
+/// later, so following the safe area moved the car 20 points sideways and 22
+/// down on every press.
+///
+/// So the top safe inset is ignored: the 44-point bar never reaches the car
+/// in the middle of the screen. On the button column's edge the inset is the
+/// column's width, which `CPWindow.mapButtonSafeAreaLayoutGuide` gives: it is
+/// a strip above the buttons (measured x 385, width 36, its height following
+/// the button stack), and the column runs from its leading edge to the
+/// screen's edge (40). That width is read once per screen size and held. The
+/// other edges follow the safe area as it changes: the dock now, and the
+/// guidance cards once guidance runs.
+struct CarPlayMapInsets {
+
+    /// The column's width until the guide has been measured: the Standard
+    /// preset's measurement.
+    static let fallbackColumnWidth: CGFloat = 40
+    /// A measured column wider than this share of the screen is not a column.
+    static let maximumColumnFraction: CGFloat = 0.4
+
+    private var measuredSize: CGSize?
+    /// The column's width from the screen's edge, once measured.
+    private(set) var columnWidth: CGFloat?
+    /// Whether the column is on the left, once measured.
+    private(set) var columnOnLeft: Bool?
+
+    /// - Parameters:
+    ///   - bounds: the map's view.
+    ///   - safeArea: the view's safe area insets.
+    ///   - buttonGuide: the guide's frame in `bounds`' coordinates, or nil
+    ///     before the view is in a `CPWindow`.
+    ///   - rightToLeft: which side to assume for the column until the guide
+    ///     says: the trailing side, the left in a right-to-left layout.
+    mutating func insets(bounds: CGRect, safeArea: UIEdgeInsets, buttonGuide: CGRect?, rightToLeft: Bool) -> UIEdgeInsets {
+        if measuredSize != bounds.size {
+            measuredSize = bounds.size
+            columnWidth = nil
+            columnOnLeft = nil
+        }
+        if columnWidth == nil, let column = Self.column(bounds: bounds, guide: buttonGuide) {
+            columnWidth = column.width
+            columnOnLeft = column.onLeft
+        }
+        func clean(_ value: CGFloat) -> CGFloat { value.isFinite ? max(0, value) : 0 }
+        let column = columnWidth ?? Self.fallbackColumnWidth
+        let onLeft = columnOnLeft ?? rightToLeft
+        // On the column's edge the safe area is the column or nothing, so
+        // taking the larger of the two holds still; a dock on that edge,
+        // wider than the column, still counts.
+        return UIEdgeInsets(
+            top: 0,
+            left: onLeft ? max(column, clean(safeArea.left)) : clean(safeArea.left),
+            bottom: clean(safeArea.bottom),
+            right: onLeft ? clean(safeArea.right) : max(column, clean(safeArea.right))
+        )
+    }
+
+    /// The column beside the guide: from the guide's inner edge to the
+    /// nearer side of the screen, if that is plausibly a column.
+    static func column(bounds: CGRect, guide: CGRect?) -> (width: CGFloat, onLeft: Bool)? {
+        guard let guide, !guide.isNull, !guide.isInfinite, guide.width > 0, guide.height > 0,
+              bounds.width > 0, guide.minX.isFinite, guide.maxX.isFinite else { return nil }
+        let onLeft = guide.midX < bounds.midX
+        let width = onLeft ? guide.maxX - bounds.minX : bounds.maxX - guide.minX
+        guard width > 0, width <= bounds.width * maximumColumnFraction else { return nil }
+        return (width, onLeft)
     }
 }
 
@@ -61,28 +167,5 @@ enum CarPlayMapControls {
         case .dark: return .dark
         default: return .unspecified
         }
-    }
-
-    /// The edges of the car's screen the map should treat as covered.
-    ///
-    /// - Parameters:
-    ///   - bounds: the map's view.
-    ///   - safeArea: the window's safe area insets, which keep clear of the
-    ///     car's own chrome.
-    ///   - unobscured: the frame of `CPWindow.mapButtonSafeAreaLayoutGuide`
-    ///     in `bounds`' coordinates, or nil before the view is in the window.
-    /// - Returns: per edge, whichever of the two covers more.
-    static func obscuredInsets(bounds: CGRect, safeArea: UIEdgeInsets, unobscured: CGRect?) -> UIEdgeInsets {
-        func clean(_ value: CGFloat) -> CGFloat { value.isFinite ? max(0, value) : 0 }
-        var insets = UIEdgeInsets(top: clean(safeArea.top), left: clean(safeArea.left),
-                                  bottom: clean(safeArea.bottom), right: clean(safeArea.right))
-        guard let frame = unobscured, !frame.isNull, !frame.isInfinite, frame.width > 0, frame.height > 0 else {
-            return insets
-        }
-        insets.top = max(insets.top, clean(frame.minY - bounds.minY))
-        insets.left = max(insets.left, clean(frame.minX - bounds.minX))
-        insets.bottom = max(insets.bottom, clean(bounds.maxY - frame.maxY))
-        insets.right = max(insets.right, clean(bounds.maxX - frame.maxX))
-        return insets
     }
 }
