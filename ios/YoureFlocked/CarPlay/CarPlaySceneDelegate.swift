@@ -25,6 +25,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var mapTemplate: CPMapTemplate?
     private var buttons: [CarPlayMapButton: CPMapButton] = [:]
     private var isPanning = false
+    private var isDragging = false
 
     // MARK: - Scene
 
@@ -40,6 +41,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         #endif
         let map = CarPlayMapViewController(feed: CarPlayMapFeed(services: AppServices.shared))
         map.apply(contentStyle: templateApplicationScene.contentStyle)
+        map.map.orientation = NavigationMapOrientation.stored()
         map.map.onFollowingChange = { [weak self] _ in self?.refreshButtons() }
         window.rootViewController = map
 
@@ -49,7 +51,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // with the (otherwise empty) navigation bar after a few idle seconds.
         template.hidesButtonsWithNavigationBar = false
         buttons = Dictionary(uniqueKeysWithValues: CarPlayMapButton.allCases.map { ($0, makeButton($0)) })
-        template.mapButtons = CarPlayMapButton.allCases.compactMap { buttons[$0] }
 
         self.interfaceController = interfaceController
         carWindow = window
@@ -92,6 +93,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         self.interfaceController = nil
         buttons = [:]
         isPanning = false
+        isDragging = false
     }
 
     func contentStyleDidChange(_ contentStyle: UIUserInterfaceStyle) {
@@ -101,9 +103,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     // MARK: - Map Buttons
 
     private func makeButton(_ kind: CarPlayMapButton) -> CPMapButton {
-        let button = CPMapButton { [weak self] _ in self?.pressed(kind) }
-        button.image = kind.image
-        return button
+        CPMapButton { [weak self] _ in self?.pressed(kind) }
     }
 
     private func pressed(_ kind: CarPlayMapButton) {
@@ -111,6 +111,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         switch kind {
         case .zoomIn: map.zoomIn()
         case .zoomOut: map.zoomOut()
+        case .orientation:
+            let orientation = map.orientation.toggled
+            orientation.store()
+            map.orientation = orientation
+            refreshButtons()
         case .recenter: map.recenter()
         case .pan:
             // The Done button goes up with the request rather than waiting
@@ -120,11 +125,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
     }
 
+    /// Sets the template's buttons for the current state. The template shows
+    /// the first four of the array whether hidden or not, so the array itself
+    /// changes rather than each button's `isHidden`.
     private func refreshButtons() {
-        let following = mapViewController?.map.isFollowing ?? true
-        for (kind, button) in buttons {
-            button.isHidden = kind.isHidden(following: following, panning: isPanning)
+        guard let mapTemplate, let map = mapViewController?.map else { return }
+        buttons[.orientation]?.image = CarPlayMapButton.orientation.image(orientation: map.orientation)
+        for kind in CarPlayMapButton.allCases where kind != .orientation {
+            buttons[kind]?.image = kind.image(orientation: map.orientation)
         }
+        mapTemplate.mapButtons = CarPlayMapButton.visible(following: map.isFollowing, panning: isPanning).compactMap { buttons[$0] }
     }
 
     // MARK: - Navigation Bar
@@ -138,7 +148,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     private func refreshNavigationBar() {
         guard let mapTemplate else { return }
-        mapTemplate.automaticallyHidesNavigationBar = CarPlayNavigationBar.automaticallyHides(panning: isPanning)
+        mapTemplate.automaticallyHidesNavigationBar = CarPlayNavigationBar.automaticallyHides(panning: isPanning, dragging: isDragging)
         mapTemplate.trailingNavigationBarButtons = CarPlayNavigationBar.trailingButtons(panning: isPanning).map { kind in
             CPBarButton(title: kind.title) { [weak self] _ in self?.pressed(kind) }
         }
@@ -187,6 +197,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     // no touches. Apple allows them only for moving the map.
 
     func mapTemplateDidBeginPanGesture(_ mapTemplate: CPMapTemplate) {
+        isDragging = true
+        refreshNavigationBar()
         mapViewController?.map.beginDrag()
     }
 
@@ -198,7 +210,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, didEndPanGestureWithVelocity velocity: CGPoint) {
-        mapViewController?.map.endDrag(velocity: velocity)
+        mapViewController?.map.endDrag()
+        isDragging = false
+        refreshNavigationBar()
     }
 
     func mapTemplateDidBeginZoomGesture(_ mapTemplate: CPMapTemplate) {
@@ -216,6 +230,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         mapViewController?.map.endGesture()
     }
 
+    /// In north-up, a turn leaves following like every other gesture and
+    /// turns the map freely; recenter goes back to north-up. Ignoring it
+    /// would make the touchscreen feel broken.
     func mapTemplateDidBeginRotationGesture(_ mapTemplate: CPMapTemplate) {
         mapViewController?.map.beginRotation()
     }
@@ -271,39 +288,83 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func removeButtonScriptTrigger() {
         buttonScript?.cancel()
         buttonScript = nil
+        scriptOrigin = nil
         if let buttonScriptObserver { NotificationCenter.default.removeObserver(buttonScriptObserver) }
         buttonScriptObserver = nil
     }
 
+    private typealias ScriptStep = (name: String, run: @MainActor (CarPlaySceneDelegate) async throws -> Void)
+
+    /// Six seconds apart, so a car-screen capture four seconds after each
+    /// step sees it settled.
     private func runButtonScript() {
         buttonScript?.cancel()
+        scriptOrigin = nil
+        func arrows(_ direction: CPMapTemplate.PanDirection, _ count: Int) -> @MainActor (CarPlaySceneDelegate) async throws -> Void {
+            { delegate in
+                for _ in 0..<count {
+                    if let template = delegate.mapTemplate { delegate.mapTemplate(template, panWith: direction) }
+                    try await Task.sleep(for: .milliseconds(700))
+                }
+            }
+        }
+        let steps: [ScriptStep] = [
+            ("orientationNorthUp", { $0.pressed(CarPlayMapButton.orientation) }),
+            ("zoomOut", { $0.pressed(CarPlayMapButton.zoomOut) }),
+            ("recenterNorthUp", { $0.pressed(CarPlayMapButton.recenter) }),
+            ("right3", arrows(.right, 3)),
+            ("left3", arrows(.left, 3)),
+            ("up3", arrows(.up, 3)),
+            ("down3", arrows(.down, 3)),
+            ("drag", { delegate in
+                guard let template = delegate.mapTemplate else { return }
+                delegate.mapTemplateDidBeginPanGesture(template)
+                for _ in 0..<30 {
+                    delegate.mapTemplate(template, didUpdatePanGestureWithTranslation: CGPoint(x: 4, y: 0), velocity: CGPoint(x: 120, y: 0))
+                    try await Task.sleep(for: .milliseconds(33))
+                }
+                delegate.mapTemplate(template, didEndPanGestureWithVelocity: .zero)
+            }),
+            ("holdRight", { delegate in
+                guard let template = delegate.mapTemplate else { return }
+                delegate.mapTemplate(template, panBeganWith: .right)
+                try await Task.sleep(for: .milliseconds(1500))
+                delegate.mapTemplate(template, panEndedWith: .right)
+            }),
+            ("recenter", { $0.pressed(CarPlayMapButton.recenter) }),
+            ("orientationHeadingUp", { $0.pressed(CarPlayMapButton.orientation) }),
+        ]
         buttonScript = Task { @MainActor [weak self] in
-            let steps: [(String, @MainActor (CarPlaySceneDelegate) -> Void)] = [
-                ("zoomOut", { $0.pressed(CarPlayMapButton.zoomOut) }),
-                ("zoomIn", { $0.pressed(CarPlayMapButton.zoomIn) }),
-                ("recenter", { $0.pressed(CarPlayMapButton.recenter) }),
-                ("pan", { $0.pressed(CarPlayMapButton.pan) }),
-                ("panRight", { delegate in
-                    if let template = delegate.mapTemplate { delegate.mapTemplate(template, panWith: .right) }
-                }),
-                ("panUp", { delegate in
-                    if let template = delegate.mapTemplate { delegate.mapTemplate(template, panWith: .up) }
-                }),
-                ("done", { $0.pressed(CarPlayNavigationBar.Button.done) }),
-                ("recenter", { $0.pressed(CarPlayMapButton.recenter) }),
-            ]
             do {
-                for (name, step) in steps {
+                for step in steps {
                     guard let self else { return }
-                    CarPlayLaunchLog.event("carplay.script", "step=\(name)")
-                    step(self)
-                    try await Task.sleep(for: .seconds(8))
+                    let started = ContinuousClock.now
+                    CarPlayLaunchLog.event("carplay.script", "step=\(step.name) \(self.cameraSummary())")
+                    try await step.run(self)
+                    CarPlayLaunchLog.event("carplay.script", "after=\(step.name) \(self.cameraSummary())")
+                    try await Task.sleep(until: started + .seconds(6))
                 }
                 CarPlayLaunchLog.event("carplay.script", "step=finished")
             } catch {
                 return
             }
         }
+    }
+
+    /// The camera as offsets in metres from where the script started, so the
+    /// log names no place.
+    private var scriptOrigin: CLLocationCoordinate2D?
+
+    private func cameraSummary() -> String {
+        guard let map = mapViewController?.map else { return "" }
+        let camera = map.cameraTarget
+        let origin = scriptOrigin ?? camera.centerCoordinate
+        scriptOrigin = origin
+        let north = (camera.centerCoordinate.latitude - origin.latitude) * 111_320
+        let east = (camera.centerCoordinate.longitude - origin.longitude) * 111_320 * cos(origin.latitude * .pi / 180)
+        return String(format: "following=%@ orientation=%@ n=%.1f e=%.1f d=%.0f p=%.1f h=%.1f",
+                      map.isFollowing ? "yes" : "no", map.orientation.rawValue, north, east,
+                      camera.centerCoordinateDistance, camera.pitch, camera.heading)
     }
     #endif
 }

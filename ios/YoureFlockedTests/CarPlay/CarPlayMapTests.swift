@@ -11,27 +11,18 @@ final class CarPlayMapControlsTests: XCTestCase {
 
     // MARK: - Buttons
 
-    func testButtonsKeepZoomFirstSoItSurvivesPanningMode() {
-        XCTAssertEqual(CarPlayMapButton.allCases, [.zoomIn, .zoomOut, .recenter, .pan])
-    }
-
-    func testRecenterShowsOnlyWhenNotFollowingAndNeitherItNorPanShowWhilePanning() {
+    /// As Apple Maps and Google Maps: zoom, compass, pan while following;
+    /// recenter in the compass's place once the map has moved; only zoom in
+    /// panning mode, where Done is the way out.
+    func testTheButtonSetFollowsTheState() {
+        XCTAssertEqual(CarPlayMapButton.visible(following: true, panning: false), [.zoomIn, .zoomOut, .orientation, .pan])
+        XCTAssertEqual(CarPlayMapButton.visible(following: false, panning: false), [.zoomIn, .zoomOut, .recenter, .pan])
+        XCTAssertEqual(CarPlayMapButton.visible(following: true, panning: true), [.zoomIn, .zoomOut])
+        XCTAssertEqual(CarPlayMapButton.visible(following: false, panning: true), [.zoomIn, .zoomOut])
         for following in [true, false] {
             for panning in [true, false] {
-                XCTAssertFalse(CarPlayMapButton.zoomIn.isHidden(following: following, panning: panning))
-                XCTAssertFalse(CarPlayMapButton.zoomOut.isHidden(following: following, panning: panning))
-                XCTAssertEqual(CarPlayMapButton.recenter.isHidden(following: following, panning: panning), following || panning)
-                XCTAssertEqual(CarPlayMapButton.pan.isHidden(following: following, panning: panning), panning)
+                XCTAssertLessThanOrEqual(CarPlayMapButton.visible(following: following, panning: panning).count, panning ? 2 : 4)
             }
-        }
-    }
-
-    /// Panning shows at most two map buttons, dropping visible ones from the
-    /// end; the two left must be the zoom buttons.
-    func testPanningLeavesExactlyTheTwoZoomButtonsVisible() {
-        for following in [true, false] {
-            let visible = CarPlayMapButton.allCases.filter { !$0.isHidden(following: following, panning: true) }
-            XCTAssertEqual(visible, [.zoomIn, .zoomOut])
         }
     }
 
@@ -43,13 +34,43 @@ final class CarPlayMapControlsTests: XCTestCase {
         XCTAssertEqual(CarPlayNavigationBar.Button.done.title, "Done")
         XCTAssertFalse(CarPlayNavigationBar.automaticallyHides(panning: true))
         XCTAssertTrue(CarPlayNavigationBar.automaticallyHides(panning: false))
+        // Mapbox keeps the bar up while the map is being dragged.
+        XCTAssertFalse(CarPlayNavigationBar.automaticallyHides(panning: false, dragging: true))
     }
 
-    func testEveryButtonHasASystemSymbol() {
-        for button in CarPlayMapButton.allCases {
-            XCTAssertNotNil(UIImage(systemName: button.symbolName), button.symbolName)
-            XCTAssertEqual(button.image?.renderingMode, .alwaysTemplate, button.symbolName)
+    func testEveryButtonHasASystemSymbolAndTheCompassShowsTheMode() {
+        for orientation in NavigationMapOrientation.allCases {
+            for button in CarPlayMapButton.allCases {
+                let name = button.symbolName(orientation: orientation)
+                XCTAssertNotNil(UIImage(systemName: name), name)
+                XCTAssertEqual(button.image(orientation: orientation)?.renderingMode, .alwaysTemplate, name)
+            }
         }
+        XCTAssertEqual(CarPlayMapButton.orientation.symbolName(orientation: .northUp), "location.north.line.fill")
+        XCTAssertEqual(CarPlayMapButton.orientation.symbolName(orientation: .headingUp), "safari")
+    }
+
+    // MARK: - Orientation
+
+    func testOrientationTogglesAndIsRemembered() throws {
+        let suite = "CarPlayOrientation-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(NavigationMapOrientation.stored(defaults), .headingUp)
+        NavigationMapOrientation.headingUp.toggled.store(defaults)
+        XCTAssertEqual(NavigationMapOrientation.stored(defaults), .northUp)
+        XCTAssertEqual(defaults.string(forKey: NavigationMapOrientation.storageKey), "northUp")
+        NavigationMapOrientation.northUp.toggled.store(defaults)
+        XCTAssertEqual(NavigationMapOrientation.stored(defaults), .headingUp)
+        defaults.set("sideways", forKey: NavigationMapOrientation.storageKey)
+        XCTAssertEqual(NavigationMapOrientation.stored(defaults), .headingUp)
+    }
+
+    func testHeadingUpTurnsWithTheCarAndNorthUpIsFlatAndStill() {
+        XCTAssertEqual(NavigationMapOrientation.headingUp.followPitch, 45)
+        XCTAssertEqual(NavigationMapOrientation.headingUp.followHeading(course: 123), 123)
+        XCTAssertEqual(NavigationMapOrientation.northUp.followPitch, 0)
+        XCTAssertEqual(NavigationMapOrientation.northUp.followHeading(course: 123), 0)
     }
 
     // MARK: - Panning
@@ -138,15 +159,13 @@ final class CarPlayMapControlsTests: XCTestCase {
             var insets = CarPlayMapInsets()
             for state in Self.states(in: bounds, dock: preset.dock).dropFirst(2) {
                 let obscured = insets.insets(bounds: bounds, safeArea: state.safe, buttonGuide: state.guide, rightToLeft: false)
-                let frame = NavigationCameraControls.mapFrame(in: bounds, obscured: obscured)
-                let focus = CGPoint(x: frame.midX, y: frame.midY)
+                let focus = NavigationCameraControls.focus(in: bounds, margins: obscured)
                 XCTAssertEqual(focus.x, (preset.dock.left + bounds.maxX - Self.column) / 2, accuracy: 0.5, preset.name)
                 XCTAssertEqual(focus.y, (bounds.maxY - preset.dock.bottom) / 2, accuracy: 0.5, preset.name)
                 XCTAssertLessThanOrEqual(focus.x + 17, bounds.maxX - Self.column, preset.name)
                 XCTAssertGreaterThanOrEqual(focus.x - 17, preset.dock.left, preset.name)
                 // Below the 44-point navigation bar when it shows.
                 XCTAssertGreaterThanOrEqual(focus.y - 17, 44, preset.name)
-                XCTAssertTrue(frame.contains(bounds), preset.name)
             }
         }
     }

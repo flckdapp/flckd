@@ -39,17 +39,12 @@ enum CarPlayLaunchLog {
 
     private static var lastLayout = ""
 
-    /// CarPlay touch gesture reports, so the owner's drags and pinches show
-    /// whether CarPlay's translation, scale and rotation are totals since the
-    /// gesture began (as the map assumes) or steps. At most five a second.
+    /// Every CarPlay touch gesture report, so a real drag, pinch or turn
+    /// shows whether CarPlay sends totals or steps. Drags turned out to be
+    /// steps; pinch scale and rotation are still to confirm.
     static func carPlayGesture(_ text: String) {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastGesture >= 0.2 else { return }
-        lastGesture = now
         event("carplay.gesture", text)
     }
-
-    private static var lastGesture: TimeInterval = 0
 
     /// Unified logging, plus a file in the app's caches that `devicectl
     /// device copy from --domain-type appDataContainer` can fetch: an app the

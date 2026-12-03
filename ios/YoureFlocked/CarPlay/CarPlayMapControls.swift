@@ -1,42 +1,42 @@
 import CarPlay
 import UIKit
 
-/// The CarPlay map's buttons, in the order `CPMapTemplate.mapButtons` takes
-/// them.
+/// The CarPlay map's buttons.
 ///
-/// `CPMapTemplate.h`: the template displays at most four map buttons, and
-/// while the panning interface is up at most two, hiding visible ones from
-/// the end of the array. The system gives panning mode no way out; the app
-/// must put a button in the navigation bar (`CarPlayNavigationBar`). So in
-/// panning mode recenter and pan hide themselves and the two zoom buttons,
-/// first in the array, are the two that stay.
+/// `CPMapTemplate.h`: the template displays at most four map buttons, the
+/// first four of `mapButtons`, and while the panning interface is up at most
+/// two. The set follows Apple Maps and Google Maps on CarPlay: zoom, an
+/// orientation (compass) button, pan, and recenter in the orientation
+/// button's place once the driver has moved the map. Panning mode keeps only
+/// the zoom buttons; the way out is the Done button the app must put in the
+/// navigation bar (`CarPlayNavigationBar`).
 enum CarPlayMapButton: CaseIterable {
-    case zoomIn, zoomOut, recenter, pan
+    case zoomIn, zoomOut, orientation, recenter, pan
 
-    /// SF Symbols that ship with iOS, as template images. `CPMapButton.h`:
-    /// the focused image is made from the image's alpha.
-    var symbolName: String {
+    /// The buttons to show, in order.
+    static func visible(following: Bool, panning: Bool) -> [CarPlayMapButton] {
+        if panning { return [.zoomIn, .zoomOut] }
+        return following ? [.zoomIn, .zoomOut, .orientation, .pan] : [.zoomIn, .zoomOut, .recenter, .pan]
+    }
+
+    /// SF Symbols available since iOS 13 or 14, as template images.
+    /// `CPMapButton.h`: the focused image is made from the image's alpha.
+    /// The orientation button shows the mode the map is in: an arrow with a
+    /// north line for north-up, a compass for heading-up.
+    func symbolName(orientation: NavigationMapOrientation) -> String {
         switch self {
         case .zoomIn: return "plus.magnifyingglass"
         case .zoomOut: return "minus.magnifyingglass"
+        case .orientation: return orientation == .northUp ? "location.north.line.fill" : "safari"
         case .recenter: return "location.fill"
         case .pan: return "arrow.up.and.down.and.arrow.left.and.right"
         }
     }
 
-    var image: UIImage? {
-        UIImage(systemName: symbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))?
+    func image(orientation: NavigationMapOrientation) -> UIImage? {
+        UIImage(systemName: symbolName(orientation: orientation),
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))?
             .withRenderingMode(.alwaysTemplate)
-    }
-
-    /// Recenter only means something once the driver has moved the map, as
-    /// on the phone. Neither recenter nor pan is shown while panning.
-    func isHidden(following: Bool, panning: Bool) -> Bool {
-        switch self {
-        case .zoomIn, .zoomOut: return false
-        case .recenter: return following || panning
-        case .pan: return panning
-        }
     }
 }
 
@@ -62,9 +62,10 @@ enum CarPlayNavigationBar {
     }
 
     /// Outside panning the bar is empty, so letting it hide changes nothing.
-    /// While panning it holds the only way out, so it stays on screen.
-    static func automaticallyHides(panning: Bool) -> Bool {
-        !panning
+    /// While panning it holds the only way out, and during a drag Mapbox
+    /// keeps it up too, so the controls don't flicker under the finger.
+    static func automaticallyHides(panning: Bool, dragging: Bool = false) -> Bool {
+        !panning && !dragging
     }
 }
 

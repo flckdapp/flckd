@@ -139,7 +139,8 @@ ios/
         GuidancePromptSchedule.swift       pure per-step continue, countdown and speed-scaled final triggers
         NavigationMotion.swift             pure path interpolation, fix intervals and speed-smoothed camera distance
         NavigationFollowState.swift        pure gesture/camera ownership and explicit recenter state
-        NavigationCameraControls.swift     pure map-button pan and zoom steps and map placement under host insets
+        NavigationCameraControls.swift     pure arrow, drag, zoom and gesture steps, and the focus under host insets
+        NavigationMapOrientation.swift     heading-up 3D or north-up 2D while following, and where the choice is saved
         DebugDriveSimulation.swift          debug only: uniform path samples, simulated speed and clock
         CameraExposure.swift                shared route distance geometry and speech-only observability predicate
         CameraPromptSelector.swift         pure camera type, clip and preference gating
@@ -745,9 +746,13 @@ Decisions:
   window, so `zoomIn()`, `zoomOut()` and `pan(_:)` move the camera for its map
   buttons and leave follow mode exactly as a touch does; a configuration
   turns off the compass and the touch observer. `obscuredInsets` keeps the car
-  in the middle of the part of the screen nobody covers: MapKit centres the
-  camera on its view and ignores safe area, so the map view is made larger on
-  the opposite side instead of offsetting each camera write. The display link
+  in the middle of the part of the screen nobody covers. MapKit draws the
+  camera's centre in the middle of the map view's layout margins, which by
+  default include the safe area (measured on iOS 27.2, flat and tilted), so
+  where a host covers edges the margins are exactly those edges and the safe
+  area is left out; the phone covers nothing and keeps MapKit's defaults. The
+  following puck is pinned to the middle of the margins, where the car is
+  drawn. The display link
   is made when the map enters a window, for that window's screen, because a
   plain `CADisplayLink` follows the phone's display, which may be asleep while
   the car shows the map. It pauses with the scene that holds the window (a
@@ -952,10 +957,13 @@ map; the first version read it as the free part, which put the car at the
 screen's trailing edge. The column runs from the guide's inner edge to the
 screen's edge, is measured once per screen size and held, and is 40 points
 until measured. A dock on the column's side wider than the column still
-counts. MapKit centres its camera on its view, so the map is
-made larger than the screen on the side opposite what's covered; its layout
-margins grow by the same overhang so the Apple logo and Legal link stay on
-screen.
+counts. These insets become the map view's layout margins, with the safe
+area left out of them: MapKit draws the camera's centre in the middle of the
+margins and keeps its logo and Legal link inside them. The previous version
+made the map larger than the screen instead and grew the margins to rescue
+the Legal link; with the safe area still counted, MapKit's centre moved 20
+points sideways and 22 down every time the navigation bar showed, while the
+puck stayed put, so the map jumped under the puck with every press.
 
 **Feeding it.** `CarPlayMapFeed` builds the snapshot inside
 `withObservationTracking`, which registers exactly what the snapshot read;
@@ -971,38 +979,57 @@ without a route already; it now removes the destination pin when a snapshot
 has none, since the car keeps one map across trips, and hides the puck until
 the first fix.
 
-**Map buttons.** Zoom in, zoom out, recenter (only while not following) and
-pan, in that order, and they stay on screen (`hidesButtonsWithNavigationBar`
-is off; by default they vanish with the navigation bar after a few idle
-seconds). Panning mode shows at most two map buttons, dropping visible ones
-from the end, and the system gives it no way out: `CPMapTemplate.h` requires
-the app to put one in the navigation bar. So while panning, recenter and pan
-hide (zoom in and out remain), a trailing "Done" button in the navigation bar
-calls `dismissPanningInterface`, and the bar stops auto-hiding so that button
-can't disappear; outside panning the bar is empty and auto-hides.
-An arrow press (`mapTemplate(_:panWith:)`) moves the map a quarter of the
-uncovered area, two steps for a diagonal, and holding an arrow
-(`panBeganWith`/`panEndedWith`) moves it steadily at two steps a second. A step is a ground distance along the screen's axes
-(the camera distance times MapKit's fixed field of view, over the view's
-height, rotated by the camera's heading), not a screen point converted to
-the ground: under the 45-degree pitch that conversion stepped farther up
-than down, and quick presses started from wherever an animation had got to,
-so two lefts and two rights didn't come back. Each move now starts from the
-camera the last animation is heading for, and opposite steps cancel exactly.
+**Map buttons.** As in Apple Maps and Google Maps on CarPlay: zoom in, zoom
+out, an orientation (compass) button and pan while following; recenter in
+the compass's place once the map has moved; and in panning mode only the
+two zoom buttons. The template shows the first four of `mapButtons`, hidden
+or not, so the array is replaced for each state. They stay on screen
+(`hidesButtonsWithNavigationBar` is off; by default they vanish with the
+navigation bar after a few idle seconds). The system gives panning mode no
+way out: `CPMapTemplate.h` requires the app to put one in the navigation
+bar, so a trailing "Done" calls `dismissPanningInterface`, and the bar stops
+auto-hiding while panning and while the map is being dragged.
 
-Cars with touchscreens can also move the map directly, through the
-template's gesture callbacks (the window itself gets no touches): drag, with
-a short glide on release; pinch, double tap and two-finger double tap, which
-keep the point between the fingers in place; two-finger turn; and two-finger
-slide to tilt, up to 60 degrees. The last four are iOS 26. CarPlay doesn't
-say whether a drag's translation, a pinch's scale and a turn's rotation are
-totals since the gesture began or steps; the map treats them as totals, as
-UIKit's recognizers report, and Debug builds log them (`carplay.gesture`) to
-check. Every control and gesture leaves follow mode, as a pinch does on the
-phone, and recenter brings it back. Zoom keeps the point at the focus (the
-car, if it was following) where it is.
+**Orientation.** Heading-up is the 3D view that turns with the car, pitched
+45 degrees; north-up is flat with north at the top, and the puck turns
+instead of the map. The compass button toggles them and shows the current
+mode (`location.north.line.fill` for north-up, `safari` for heading-up);
+recenter, and the 0.8-second blend into following, go to the current mode.
+The choice is saved under `NavigationMapOrientation.storageKey`. The phone's
+driving screen doesn't read it yet and stays heading-up. A two-finger turn
+in north-up leaves following, like every other gesture, and turns the map;
+recenter goes back to north-up.
 
-The follow camera is the phone's: 450 m and up with speed, pitch 45°. MapKit
+**Arrows.** As Mapbox Navigation does on CarPlay: one press moves the map by
+the ground distance from the focus to a point half the smaller visible side
+below it (about 135 m at the 450 m camera on the Standard screen), along the
+camera's heading plus 0, 90, 180 or 270 degrees. Every arrow covers the same
+ground in the direction it points, and opposite presses cancel. Organic Maps
+moves a tenth of the view per press instead, which is about 25 points here;
+the larger step needs fewer presses, and holding an arrow
+(`panBeganWith`/`panEndedWith`) moves the map steadily at one step's ground a
+second for fine movement. Quick presses add up from the camera an animation
+is heading for. Right shows what is to the right.
+
+**Touch.** Cars with touchscreens move the map through the template's
+gesture callbacks (the window itself gets no touches). A drag update is the
+movement since the last update, as Organic Maps and Mapbox apply it and as
+logged from a real drag (small values that change sign); treating them as
+totals from the start made the map jiggle around where the drag began. Each
+update moves the centre by the difference between the ground under the
+focus and under the focus minus the movement, through MapKit's projection,
+so the map stays under the finger when tilted and turned. Nothing glides on
+after release, as in both apps. From iOS 26 there are also pinch, double tap
+and two-finger double tap (the point between the fingers stays put),
+two-finger turn and two-finger slide to tilt, up to 60 degrees. A real turn
+logged rotation growing steadily from the start, so rotation is a total and
+is applied from the camera at the gesture's start; pinch scale is treated
+the same way and is still to confirm from a real pinch. Debug builds log
+every report (`carplay.gesture`). Every control and gesture leaves follow
+mode, as a pinch does on the phone, and recenter brings it back. Zoom keeps
+the point at the focus (the car, if it was following) where it is.
+
+The heading-up follow camera is the phone's: 450 m and up with speed, pitch 45°. MapKit
 fixes the vertical field of view, so the same distance shows the same ground
 ahead on a 240-point-tall car screen as on the phone, at about 1 m per point
 instead of 0.3. That keeps the look-ahead the speed curve was tuned for, so
@@ -1033,9 +1060,11 @@ the car launched on a locked phone has no console:
 `xcrun devicectl device copy from --domain-type appDataContainer
 --domain-identifier io.vws.app.flckd --source Library/Caches/carplay-launch.log`.
 Posting the Darwin notification `io.vws.app.flckd.debug.carPlayButtonScript`
-(`xcrun devicectl device notification post --name …`) presses the CarPlay map
-buttons on an eight-second timer, so layout can be checked from car-screen
-captures without touching the car. The iOS Simulator can't show a CarPlay
+(`xcrun devicectl device notification post --name …`) runs a scripted
+sequence through the CarPlay delegate every six seconds (compass, zoom,
+recenter, three arrows each way, a drag, a held arrow), logging the camera
+as metre offsets from where it started, so behaviour can be checked from
+car-screen captures without touching the car. The iOS Simulator can't show a CarPlay
 screen, so the launch argument `-carPlayPreview` replaces the phone's window
 with the CarPlay map controller at each of Apple's four CarPlay Simulator
 presets, with the dock and button column simulated and the same button

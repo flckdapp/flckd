@@ -17,8 +17,6 @@ enum NavigationPanDirection: CaseIterable, Sendable {
 /// map view.
 enum NavigationCameraControls {
 
-    /// One pan press moves the view by this fraction of its visible size.
-    static let panFraction: CGFloat = 0.25
     /// One zoom press halves or doubles the camera distance.
     static let zoomFactor = 2.0
     /// Closer than the 450 m city follow camera allows, so a zoom-in press
@@ -34,25 +32,15 @@ enum NavigationCameraControls {
         return min(maximumDistance, max(minimumDistance, next))
     }
 
-    /// Where to lay out the map view so its centre, where the follow camera
-    /// puts the car, is the centre of the part nobody covers.
-    ///
-    /// MapKit centres the camera on the view and ignores safe area and layout
-    /// margins when doing so. Rather than offset every camera write, the map
-    /// is made larger than `bounds` on the side opposite the covered edge. It
-    /// still covers all of `bounds`; the overhang is clipped by the host.
-    /// With nothing covered this is `bounds` exactly.
-    static func mapFrame(in bounds: CGRect, obscured insets: UIEdgeInsets) -> CGRect {
-        let insets = clean(insets)
-        let top = insets.top, left = insets.left
-        let bottom = insets.bottom, right = insets.right
-        let visibleWidth = bounds.width - left - right
-        let visibleHeight = bounds.height - top - bottom
-        let focusX = visibleWidth > 0 ? bounds.minX + left + visibleWidth / 2 : bounds.midX
-        let focusY = visibleHeight > 0 ? bounds.minY + top + visibleHeight / 2 : bounds.midY
-        let halfWidth = max(focusX - bounds.minX, bounds.maxX - focusX)
-        let halfHeight = max(focusY - bounds.minY, bounds.maxY - focusY)
-        return CGRect(x: focusX - halfWidth, y: focusY - halfHeight, width: halfWidth * 2, height: halfHeight * 2)
+    /// The middle of the part of `bounds` inside `margins`: where MapKit
+    /// draws the camera's centre, and so where the car sits while followed.
+    /// The middle of `bounds` on an axis the margins cover completely.
+    static func focus(in bounds: CGRect, margins: UIEdgeInsets) -> CGPoint {
+        let m = clean(margins)
+        let width = bounds.width - m.left - m.right
+        let height = bounds.height - m.top - m.bottom
+        return CGPoint(x: width > 0 ? bounds.minX + m.left + width / 2 : bounds.midX,
+                       y: height > 0 ? bounds.minY + m.top + height / 2 : bounds.midY)
     }
 
     /// Insets with negative and non-finite edges set to zero.
@@ -62,39 +50,60 @@ enum NavigationCameraControls {
                             bottom: clean(insets.bottom), right: clean(insets.right))
     }
 
-    /// How far `frame` extends past `bounds` on each side; zero where it doesn't.
-    static func overhang(of frame: CGRect, in bounds: CGRect) -> UIEdgeInsets {
-        clean(UIEdgeInsets(top: bounds.minY - frame.minY, left: bounds.minX - frame.minX,
-                           bottom: frame.maxY - bounds.maxY, right: frame.maxX - bounds.maxX))
-    }
-
-    static func adding(_ a: UIEdgeInsets, to b: UIEdgeInsets) -> UIEdgeInsets {
-        UIEdgeInsets(top: a.top + b.top, left: a.left + b.left, bottom: a.bottom + b.bottom, right: a.right + b.right)
-    }
-
     // MARK: - Ground Moves
 
-    /// A held CarPlay arrow moves this many button steps a second.
-    static let heldPanStepsPerSecond = 2.0
     /// The furthest pitch a two-finger slide reaches, as in Maps' 3D view.
     static let maximumPitch = 60.0
     /// Degrees of tilt per point the fingers slide.
     static let pitchPerPoint = 0.3
-    /// How long a released drag keeps moving at its release speed.
-    static let glideSeconds = 0.2
 
-    /// One button step on screen: a quarter of the visible size, pointing at
-    /// what comes into view. `.up` moves the view towards the top of the
-    /// screen.
-    static func panVector(_ direction: NavigationPanDirection, visibleSize: CGSize) -> CGVector {
-        let dx = max(0, visibleSize.width) * panFraction
-        let dy = max(0, visibleSize.height) * panFraction
+    /// One arrow press moves the map by the ground distance from the middle
+    /// of the visible map to a point this fraction of its smaller side below
+    /// it: Mapbox Navigation's CarPlay step. Organic Maps moves a tenth of
+    /// the view per press, which on a 255-point car screen is about 25
+    /// points and takes many presses to get anywhere; holding an arrow
+    /// covers fine movement here.
+    static let arrowStepFraction: CGFloat = 0.5
+    /// A held arrow moves this many presses' worth of ground a second.
+    static let heldArrowStepsPerSecond = 1.0
+
+    /// The screen distance below the middle whose ground distance is one
+    /// arrow step.
+    static func arrowStepPoints(visibleSize: CGSize) -> CGFloat {
+        max(0, min(visibleSize.width, visibleSize.height)) * arrowStepFraction
+    }
+
+    /// The compass bearing an arrow moves the middle of the map, for a camera
+    /// facing `heading`: up is the way the camera faces, right a quarter turn
+    /// clockwise. Right shows what is to the right.
+    static func arrowBearing(_ direction: NavigationPanDirection, heading: Double) -> Double {
+        let offset: Double
         switch direction {
-        case .up: return CGVector(dx: 0, dy: -dy)
-        case .down: return CGVector(dx: 0, dy: dy)
-        case .left: return CGVector(dx: -dx, dy: 0)
-        case .right: return CGVector(dx: dx, dy: 0)
+        case .up: offset = 0
+        case .right: offset = 90
+        case .down: offset = 180
+        case .left: offset = 270
         }
+        let bearing = (heading + offset).truncatingRemainder(dividingBy: 360)
+        return bearing < 0 ? bearing + 360 : bearing
+    }
+
+    /// `coordinate` moved `meters` along `bearing` degrees.
+    static func moved(_ coordinate: CLLocationCoordinate2D, meters: Double, bearing: Double) -> CLLocationCoordinate2D {
+        guard meters.isFinite, bearing.isFinite else { return coordinate }
+        let radians = bearing * .pi / 180
+        return moved(coordinate, by: (north: meters * cos(radians), east: meters * sin(radians)))
+    }
+
+    /// The camera centre after one drag update. CarPlay reports each update
+    /// as the movement since the last one, and the map content follows the
+    /// finger, so the ground now under the middle is what was under the
+    /// middle minus that movement. `from` is the coordinate under the middle,
+    /// `to` the coordinate under the middle minus the translation; the centre
+    /// moves by their difference, as Mapbox's `dragCameraOptions` does.
+    static func dragged(_ center: CLLocationCoordinate2D, from: CLLocationCoordinate2D, to: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: center.latitude + (to.latitude - from.latitude),
+                               longitude: center.longitude + (to.longitude - from.longitude))
     }
 
     /// A screen vector (x right, y down, points) as metres north and east on
@@ -141,23 +150,12 @@ enum NavigationCameraControls {
         return min(maximumPitch, max(0, pitch + points * pitchPerPoint))
     }
 
-    /// How much further a released drag carries the map, on screen: the
-    /// opposite of the finger's velocity, for `glideSeconds`, at most half
-    /// the visible size.
-    static func glide(velocity: CGPoint, visibleSize: CGSize) -> CGVector {
-        guard velocity.x.isFinite, velocity.y.isFinite else { return .zero }
-        let limitX = max(0, visibleSize.width) / 2, limitY = max(0, visibleSize.height) / 2
-        let dx = min(limitX, max(-limitX, -velocity.x * glideSeconds))
-        let dy = min(limitY, max(-limitY, -velocity.y * glideSeconds))
-        return CGVector(dx: dx, dy: dy)
-    }
-
     /// MapKit's camera has a fixed vertical field of view, so the ground
     /// scale across the middle of the map is the camera distance times this,
-    /// over the map view's height. Measured in the iOS 27.2 simulator: 1.012
-    /// m per point at 450 m on a 240-point view, 0.304 on 800 points, 0.607
-    /// on 400 (about a 30-degree field). Pitch doesn't change it along the
-    /// middle row, which is as far from the eye as the centre.
+    /// over the map view's height. Measured in the iOS 27.2 simulator: about
+    /// 1.01 m per point at 450 m on a 240-point view, 0.30 on 800 points and
+    /// 0.61 on 400 (a field of about 30 degrees). Pitch doesn't change it
+    /// along the middle row, which is as far from the eye as the centre.
     static let groundSpanPerDistance = 0.5396
 
     static func metersPerPoint(distance: Double, viewHeight: Double) -> Double {

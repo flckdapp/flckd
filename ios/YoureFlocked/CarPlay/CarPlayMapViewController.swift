@@ -108,7 +108,7 @@ final class CarPlayMapViewController: UIViewController {
             "bounds=\(view.bounds) viewSafe=\(view.safeAreaInsets) windowSafe=\(view.window?.safeAreaInsets ?? .zero) "
             + "window=\(view.window?.bounds ?? .zero) guide=\(windowGuide.map { "\($0)" } ?? "nil") tracker=\(guideTracker.frame) "
             + "column=\(insets.columnWidth.map { "\($0)" } ?? "fallback") "
-            + "obscured=\(map.obscuredInsets) mapView=\(map.mapViewFrame) direction=\(view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? "rtl" : "ltr")")
+            + "obscured=\(map.obscuredInsets) focus=\(map.focusOnMap) direction=\(view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? "rtl" : "ltr")")
         #endif
     }
 }

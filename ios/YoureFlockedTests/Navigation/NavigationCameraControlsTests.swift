@@ -6,47 +6,56 @@ import XCTest
 
 final class NavigationCameraControlsTests: XCTestCase {
 
-    private let visible = CGSize(width: 400, height: 800)
 
-    func testAPanStepIsAQuarterOfTheVisibleSizeTowardsWhatComesIntoView() {
-        XCTAssertEqual(NavigationCameraControls.panVector(.up, visibleSize: visible), CGVector(dx: 0, dy: -200))
-        XCTAssertEqual(NavigationCameraControls.panVector(.down, visibleSize: visible), CGVector(dx: 0, dy: 200))
-        XCTAssertEqual(NavigationCameraControls.panVector(.left, visibleSize: visible), CGVector(dx: -100, dy: 0))
-        XCTAssertEqual(NavigationCameraControls.panVector(.right, visibleSize: visible), CGVector(dx: 100, dy: 0))
-        for direction in NavigationPanDirection.allCases {
-            XCTAssertEqual(NavigationCameraControls.panVector(direction, visibleSize: .zero), .zero)
-        }
+    func testAnArrowStepIsHalfTheSmallerVisibleSide() {
+        XCTAssertEqual(NavigationCameraControls.arrowStepPoints(visibleSize: CGSize(width: 336, height: 255)), 127.5)
+        XCTAssertEqual(NavigationCameraControls.arrowStepPoints(visibleSize: CGSize(width: 300, height: 400)), 150)
+        XCTAssertEqual(NavigationCameraControls.arrowStepPoints(visibleSize: .zero), 0)
     }
 
-    /// Screen up is the way the camera faces; screen right a quarter turn on.
-    func testScreenMovesBecomeGroundMovesAlongTheCamerasHeading() {
-        let up = NavigationCameraControls.groundOffset(CGVector(dx: 0, dy: -10), heading: 0, metersPerPoint: 2)
-        XCTAssertEqual(up.north, 20, accuracy: 1e-9); XCTAssertEqual(up.east, 0, accuracy: 1e-9)
-        let right = NavigationCameraControls.groundOffset(CGVector(dx: 10, dy: 0), heading: 0, metersPerPoint: 2)
-        XCTAssertEqual(right.north, 0, accuracy: 1e-9); XCTAssertEqual(right.east, 20, accuracy: 1e-9)
-        let facingEast = NavigationCameraControls.groundOffset(CGVector(dx: 0, dy: -10), heading: 90, metersPerPoint: 1)
-        XCTAssertEqual(facingEast.north, 0, accuracy: 1e-9); XCTAssertEqual(facingEast.east, 10, accuracy: 1e-9)
-        let rightFacingEast = NavigationCameraControls.groundOffset(CGVector(dx: 10, dy: 0), heading: 90, metersPerPoint: 1)
-        XCTAssertEqual(rightFacingEast.north, -10, accuracy: 1e-9); XCTAssertEqual(rightFacingEast.east, 0, accuracy: 1e-9)
-    }
-
-    /// The owner's report: two lefts then two rights (or ups then downs)
-    /// didn't come back. Every heading and either order must.
-    func testOpposingPanStepsReturnExactlyToTheStart() {
+    /// Up is the way the camera faces; right a quarter turn clockwise.
+    func testArrowsMoveAlongTheCamerasHeading() {
+        XCTAssertEqual(NavigationCameraControls.arrowBearing(.up, heading: 30), 30)
+        XCTAssertEqual(NavigationCameraControls.arrowBearing(.right, heading: 30), 120)
+        XCTAssertEqual(NavigationCameraControls.arrowBearing(.down, heading: 30), 210)
+        XCTAssertEqual(NavigationCameraControls.arrowBearing(.left, heading: 30), 300)
+        XCTAssertEqual(NavigationCameraControls.arrowBearing(.left, heading: 300), 210)
+        XCTAssertEqual(NavigationCameraControls.arrowBearing(.up, heading: -10), 350)
+        // Facing north, right moves east.
         let start = CLLocationCoordinate2D(latitude: 0.004, longitude: 0.003)
-        let size = CGSize(width: 336, height: 255)
+        let east = NavigationCameraControls.moved(start, meters: 100, bearing: NavigationCameraControls.arrowBearing(.right, heading: 0))
+        XCTAssertEqual(east.latitude, start.latitude, accuracy: 1e-12)
+        XCTAssertGreaterThan(east.longitude, start.longitude)
+    }
+
+    /// The owner's report: arrows that didn't come back. Equal steps along
+    /// opposite bearings must, at any heading.
+    func testOpposingArrowStepsReturnExactlyToTheStart() {
+        let start = CLLocationCoordinate2D(latitude: 0.004, longitude: 0.003)
         let pairs: [(NavigationPanDirection, NavigationPanDirection)] = [(.left, .right), (.up, .down), (.right, .left), (.down, .up)]
         for heading in [0.0, 37, 90, 211, 359] {
             for (there, back) in pairs {
                 var here = start
-                for direction in [there, there, back, back] {
-                    let vector = NavigationCameraControls.panVector(direction, visibleSize: size)
-                    here = NavigationCameraControls.moved(here, by: NavigationCameraControls.groundOffset(vector, heading: heading, metersPerPoint: 1.3))
+                for direction in [there, there, there, back, back, back] {
+                    here = NavigationCameraControls.moved(here, meters: 180,
+                                                          bearing: NavigationCameraControls.arrowBearing(direction, heading: heading))
                 }
                 XCTAssertEqual(here.latitude, start.latitude, accuracy: 1e-12, "\(there) heading \(heading)")
                 XCTAssertEqual(here.longitude, start.longitude, accuracy: 1e-12, "\(there) heading \(heading)")
             }
         }
+    }
+
+    /// A drag step moves the centre by the difference between the ground
+    /// under the middle and under the middle minus the finger's movement.
+    func testADragStepShiftsTheCentreByTheGroundDifference() {
+        let center = CLLocationCoordinate2D(latitude: 0.004, longitude: 0.003)
+        let from = CLLocationCoordinate2D(latitude: 0.0041, longitude: 0.0031)
+        let to = CLLocationCoordinate2D(latitude: 0.0042, longitude: 0.0029)
+        let moved = NavigationCameraControls.dragged(center, from: from, to: to)
+        XCTAssertEqual(moved.latitude, 0.0041, accuracy: 1e-12)
+        XCTAssertEqual(moved.longitude, 0.0028, accuracy: 1e-12)
+        XCTAssertEqual(NavigationCameraControls.dragged(center, from: from, to: from).latitude, center.latitude)
     }
 
     func testGroundScaleFollowsDistanceOverViewHeight() {
@@ -64,15 +73,13 @@ final class NavigationCameraControlsTests: XCTestCase {
         XCTAssertEqual(NavigationMotion.distance(start, CLLocationCoordinate2D(latitude: 0, longitude: moved.longitude)), 100, accuracy: 1)
     }
 
-    func testGesturesTurnTiltAndGlideWithinLimits() {
+    func testGesturesTurnAndTiltWithinLimits() {
         // Fingers turning clockwise a quarter turn turn the camera back 90.
         XCTAssertEqual(NavigationCameraControls.rotatedHeading(30, byRadians: .pi / 2), 300, accuracy: 1e-9)
         XCTAssertEqual(NavigationCameraControls.rotatedHeading(350, byRadians: -.pi / 9), 10, accuracy: 1e-9)
         XCTAssertEqual(NavigationCameraControls.pitched(45, fingersMovedUpBy: 20), 51, accuracy: 1e-9)
         XCTAssertEqual(NavigationCameraControls.pitched(45, fingersMovedUpBy: 500), NavigationCameraControls.maximumPitch)
         XCTAssertEqual(NavigationCameraControls.pitched(45, fingersMovedUpBy: -500), 0)
-        XCTAssertEqual(NavigationCameraControls.glide(velocity: CGPoint(x: 100, y: -50), visibleSize: visible), CGVector(dx: -20, dy: 10))
-        XCTAssertEqual(NavigationCameraControls.glide(velocity: CGPoint(x: 1e6, y: 0), visibleSize: visible), CGVector(dx: -200, dy: 0))
         XCTAssertEqual(NavigationCameraControls.clampedDistance(10), NavigationCameraControls.minimumDistance)
         XCTAssertEqual(NavigationCameraControls.clampedDistance(.nan), NavigationCameraControls.minimumDistance)
         XCTAssertEqual(NavigationCameraControls.clampedDistance(900), 900)
@@ -91,43 +98,23 @@ final class NavigationCameraControlsTests: XCTestCase {
         XCTAssertLessThan(NavigationCameraControls.zoomedDistance(450, zoomingIn: true), 450)
     }
 
-    func testMapFillsTheViewWhenNothingIsCovered() {
+    func testTheFocusIsTheMiddleOfWhatTheMarginsLeave() {
+        let bounds = CGRect(x: 0, y: 0, width: 425, height: 255)
+        XCTAssertEqual(NavigationCameraControls.focus(in: bounds, margins: .zero), CGPoint(x: 212.5, y: 127.5))
+        // CarPlay at Standard: dock 49 on the left, buttons 40 on the right.
+        XCTAssertEqual(NavigationCameraControls.focus(in: bounds, margins: UIEdgeInsets(top: 0, left: 49, bottom: 0, right: 40)),
+                       CGPoint(x: 217, y: 127.5))
+        // MapKit measured on iOS 27.2: a 60-point left margin draws the centre 30 right.
+        XCTAssertEqual(NavigationCameraControls.focus(in: bounds, margins: UIEdgeInsets(top: 40, left: 60, bottom: 0, right: 0)),
+                       CGPoint(x: 242.5, y: 147.5))
+    }
+
+    func testTheFocusIgnoresNegativeAndImpossibleMargins() {
         let bounds = CGRect(x: 0, y: 0, width: 400, height: 800)
-        XCTAssertEqual(NavigationCameraControls.mapFrame(in: bounds, obscured: .zero), bounds)
-    }
-
-    func testMapCentresOnTheUncoveredPartAndStillCoversTheView() {
-        let bounds = CGRect(x: 0, y: 0, width: 800, height: 400)
-        let frame = NavigationCameraControls.mapFrame(in: bounds, obscured: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 200))
-        // Uncovered: x 0...600, centre 300. The map grows leftwards.
-        XCTAssertEqual(frame.midX, 300)
-        XCTAssertEqual(frame.midY, 200)
-        XCTAssertEqual(frame, CGRect(x: -200, y: 0, width: 1000, height: 400))
-        XCTAssertTrue(frame.contains(bounds))
-
-        let top = NavigationCameraControls.mapFrame(in: bounds, obscured: UIEdgeInsets(top: 100, left: 0, bottom: 0, right: 0))
-        XCTAssertEqual(top.midY, 250)
-        XCTAssertTrue(top.contains(bounds))
-    }
-
-    func testOverhangIsHowFarTheMapExtendsPastTheView() {
-        let bounds = CGRect(x: 0, y: 0, width: 400, height: 240)
-        let frame = NavigationCameraControls.mapFrame(in: bounds, obscured: UIEdgeInsets(top: 0, left: 80, bottom: 0, right: 60))
-        // Uncovered: x 80...340, centre 210. The map grows rightwards by 20.
-        XCTAssertEqual(NavigationCameraControls.overhang(of: frame, in: bounds), UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 20))
-        let leftward = NavigationCameraControls.mapFrame(in: bounds, obscured: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 60))
-        XCTAssertEqual(NavigationCameraControls.overhang(of: leftward, in: bounds), UIEdgeInsets(top: 0, left: 60, bottom: 0, right: 0))
-        XCTAssertEqual(NavigationCameraControls.overhang(of: bounds, in: bounds), .zero)
-        XCTAssertEqual(NavigationCameraControls.adding(UIEdgeInsets(top: 1, left: 2, bottom: 3, right: 4),
-                                                       to: UIEdgeInsets(top: 10, left: 20, bottom: 30, right: 40)),
-                       UIEdgeInsets(top: 11, left: 22, bottom: 33, right: 44))
-    }
-
-    func testMapIgnoresNegativeAndImpossibleInsets() {
-        let bounds = CGRect(x: 0, y: 0, width: 400, height: 800)
-        XCTAssertEqual(NavigationCameraControls.mapFrame(in: bounds, obscured: UIEdgeInsets(top: -20, left: -5, bottom: .nan, right: .infinity)), bounds)
-        let covered = NavigationCameraControls.mapFrame(in: bounds, obscured: UIEdgeInsets(top: 500, left: 300, bottom: 500, right: 300))
-        XCTAssertEqual(covered, bounds)
+        XCTAssertEqual(NavigationCameraControls.focus(in: bounds, margins: UIEdgeInsets(top: -20, left: -5, bottom: .nan, right: .infinity)),
+                       CGPoint(x: 200, y: 400))
+        XCTAssertEqual(NavigationCameraControls.focus(in: bounds, margins: UIEdgeInsets(top: 500, left: 300, bottom: 500, right: 300)),
+                       CGPoint(x: 200, y: 400))
     }
 }
 
@@ -201,24 +188,34 @@ final class NavigationMapControllerTests: XCTestCase {
         XCTAssertFalse(controller.showsDestination)
     }
 
-    /// MapKit's logo and Legal link sit in the map's bottom-leading corner.
-    /// When the map overhangs the view on that side they must still land in
-    /// the view, not in the clipped overhang. Looks the labels up by class
-    /// name, for inspection only.
-    func testLogoAndLegalStayInsideTheViewWhenTheMapOverhangs() throws {
+    /// MapKit's logo and Legal link sit in the map's bottom-leading corner,
+    /// inside its layout margins. On CarPlay those are the covered edges, so
+    /// they stay on screen and clear of the dock. Looks the labels up by
+    /// class name, for inspection only.
+    func testLogoAndLegalStayClearOfTheDock() throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
         defer { controller.stop() }
         let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 400, height: 240)
+        window.frame = CGRect(x: 0, y: 0, width: 425, height: 255)
         window.rootViewController = controller
         window.isHidden = false
         defer { window.isHidden = true; window.rootViewController = nil }
-        // A covered trailing column makes the map overhang the leading edge.
-        controller.obscuredInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 60)
+        controller.obscuredInsets = UIEdgeInsets(top: 0, left: 49, bottom: 0, right: 40)
         controller.view.setNeedsLayout()
         controller.view.layoutIfNeeded()
-        XCTAssertLessThan(controller.mapViewFrame.minX, 0)
+        XCTAssertEqual(controller.mapViewFrame, controller.view.bounds)
+        XCTAssertEqual(controller.focusOnMap, CGPoint(x: 217, y: 127.5))
+        // The test window sits in the phone's scene, whose safe area is
+        // uneven top and bottom; MapKit must still draw the camera's centre
+        // on the focus, where the following puck is pinned. (A camera set
+        // before the margins changed keeps its old place until the next one.)
+        controller.beginPinch()
+        controller.pinch(scale: 1, center: CGPoint(x: 217, y: 127.5))
+        controller.endGesture()
+        let drawn = controller.pointOnMap(of: controller.shownCamera.centerCoordinate)
+        XCTAssertEqual(drawn.x, 217, accuracy: 0.5)
+        XCTAssertEqual(drawn.y, 127.5, accuracy: 0.5)
 
         func find(_ view: UIView, _ fragment: String) -> UIView? {
             if String(describing: type(of: view)).contains(fragment) { return view }
@@ -233,7 +230,7 @@ final class NavigationMapControllerTests: XCTestCase {
             let bounds = controller.view.bounds
             // MapKit's own logo view hangs a few points of padding below the
             // map even with no overhang, so the vertical check is its middle.
-            XCTAssertGreaterThanOrEqual(frame.minX, bounds.minX, "\(fragment) at \(frame)")
+            XCTAssertGreaterThanOrEqual(frame.minX, bounds.minX + 49, "\(fragment) at \(frame)")
             XCTAssertLessThanOrEqual(frame.maxX, bounds.maxX, "\(fragment) at \(frame)")
             XCTAssertTrue(bounds.minY...bounds.maxY ~= frame.midY, "\(fragment) at \(frame)")
             checked += 1
@@ -241,22 +238,18 @@ final class NavigationMapControllerTests: XCTestCase {
         if checked == 0 { throw XCTSkip("MapKit's attribution views weren't found by name") }
     }
 
-    /// Pitched and turned like the follow camera, two left presses and two
-    /// right presses, and two up and two down, end on the same camera; quick
-    /// presses add up from the camera an animation is heading for.
-    func testPanPressesAreReversibleOnAPitchedTurnedMap() throws {
+    /// A car-sized map, closed in, tilted to 45 degrees and turned, like the
+    /// heading-up follow camera, with the dock and button column covered.
+    private func tiltedMap() throws -> (NavigationMapController, UIWindow) {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
-        defer { controller.stop() }
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 425, height: 255)
         window.rootViewController = controller
         window.isHidden = false
-        defer { window.isHidden = true; window.rootViewController = nil }
         controller.obscuredInsets = UIEdgeInsets(top: 0, left: 49, bottom: 0, right: 40)
         controller.view.layoutIfNeeded()
         controller.update(.idle(location: CLLocation(latitude: 0.004, longitude: 0.003)))
-        // Close in, then tilt to 45 degrees and turn, like the follow camera.
         controller.beginPinch()
         controller.pinch(scale: 1e6, center: CGPoint(x: 236, y: 127))
         controller.endGesture()
@@ -268,46 +261,101 @@ final class NavigationMapControllerTests: XCTestCase {
         controller.beginRotation()
         controller.rotate(by: 0.6)
         controller.endGesture()
-        let start = controller.cameraTarget
-        XCTAssertEqual(start.pitch, 45, accuracy: 0.5)
-        for sequence in [[NavigationPanDirection.left, .left, .right, .right], [.up, .up, .down, .down]] {
-            var moved = false
-            for direction in sequence {
-                controller.pan(direction)
-                moved = moved || controller.cameraTarget.centerCoordinate.latitude != start.centerCoordinate.latitude
-                    || controller.cameraTarget.centerCoordinate.longitude != start.centerCoordinate.longitude
-            }
-            XCTAssertTrue(moved)
-            let end = controller.cameraTarget
-            XCTAssertLessThan(NavigationMotion.distance(end.centerCoordinate, start.centerCoordinate), 0.01, "\(sequence)")
-            XCTAssertEqual(end.centerCoordinateDistance, start.centerCoordinateDistance, accuracy: 0.01)
-        }
+        XCTAssertEqual(controller.cameraTarget.pitch, 45, accuracy: 0.5)
+        return (controller, window)
     }
 
-    /// CarPlay reports a drag's translation since it began: going back to
-    /// zero puts the map back.
-    func testADragThatReturnsToItsStartLeavesTheMapWhereItWas() throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
-        defer { controller.stop() }
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 425, height: 255)
-        window.rootViewController = controller
-        window.isHidden = false
-        defer { window.isHidden = true; window.rootViewController = nil }
-        controller.view.layoutIfNeeded()
+    /// Three rights then three lefts, and three ups then three downs, end on
+    /// the same camera, and every arrow covers the same ground, on a tilted,
+    /// turned map. Quick presses add up from the camera an animation is
+    /// heading for.
+    func testArrowPressesAreEvenAndReversibleOnATiltedTurnedMap() throws {
+        let (controller, window) = try tiltedMap()
+        defer { controller.stop(); window.isHidden = true; window.rootViewController = nil }
         let start = controller.cameraTarget
+        var steps: [Double] = []
+        for sequence in [[NavigationPanDirection.right, .right, .right, .left, .left, .left],
+                         [.up, .up, .up, .down, .down, .down]] {
+            for direction in sequence {
+                let before = controller.cameraTarget.centerCoordinate
+                controller.pan(direction)
+                steps.append(NavigationMotion.distance(before, controller.cameraTarget.centerCoordinate))
+            }
+            let end = controller.cameraTarget
+            XCTAssertLessThan(NavigationMotion.distance(end.centerCoordinate, start.centerCoordinate), 0.05, "\(sequence)")
+            XCTAssertEqual(end.centerCoordinateDistance, start.centerCoordinateDistance, accuracy: 0.01)
+            XCTAssertEqual(end.heading, start.heading, accuracy: 0.01)
+        }
+        let first = try XCTUnwrap(steps.first)
+        XCTAssertGreaterThan(first, 10)
+        for step in steps { XCTAssertEqual(step, first, accuracy: first * 0.01) }
+        XCTAssertFalse(controller.isFollowing)
+    }
+
+    /// CarPlay sends each drag update as the movement since the last. The
+    /// ground under the middle ends up under the finger, tilted and turned,
+    /// and small back-and-forth updates that cancel leave the map close to
+    /// where it was instead of jiggling around a fixed start.
+    func testDragUpdatesAreStepsAndTheMapFollowsTheFinger() throws {
+        let (controller, window) = try tiltedMap()
+        defer { controller.stop(); window.isHidden = true; window.rootViewController = nil }
+        let start = controller.cameraTarget
+        let middle = controller.focusOnMap
         controller.beginDrag()
         XCTAssertFalse(controller.isFollowing)
-        controller.drag(translation: CGPoint(x: 40, y: -25))
-        XCTAssertGreaterThan(NavigationMotion.distance(controller.cameraTarget.centerCoordinate, start.centerCoordinate), 1)
-        controller.drag(translation: .zero)
-        XCTAssertLessThan(NavigationMotion.distance(controller.cameraTarget.centerCoordinate, start.centerCoordinate), 0.01)
+        // Three equal steps right: the centre keeps moving, it doesn't snap back.
+        var previous = start.centerCoordinate
+        var moves: [Double] = []
+        for _ in 0..<3 {
+            controller.drag(translation: CGPoint(x: 10, y: 0))
+            moves.append(NavigationMotion.distance(previous, controller.cameraTarget.centerCoordinate))
+            previous = controller.cameraTarget.centerCoordinate
+        }
+        for move in moves { XCTAssertGreaterThan(move, 1); XCTAssertEqual(move, moves[0], accuracy: moves[0] * 0.05) }
+        XCTAssertEqual(NavigationMotion.distance(start.centerCoordinate, previous), moves.reduce(0, +), accuracy: moves[0] * 0.1)
+        // The start centre now sits 30 points right of the focus.
+        let shown = controller.pointOnMap(of: start.centerCoordinate)
+        XCTAssertEqual(shown.x, middle.x + 30, accuracy: 1)
+        XCTAssertEqual(shown.y, middle.y, accuracy: 1)
+        // The owner's logged drag: small updates that change sign.
+        for step in [CGPoint(x: -30, y: 0), CGPoint(x: 8.5, y: 0), CGPoint(x: -4, y: 0), CGPoint(x: -0.5, y: 0),
+                     CGPoint(x: 1, y: -0.5), CGPoint(x: -5, y: 0.5)] {
+            controller.drag(translation: step)
+        }
+        controller.endDrag()
+        XCTAssertLessThan(NavigationMotion.distance(start.centerCoordinate, controller.cameraTarget.centerCoordinate), 1)
+        XCTAssertEqual(controller.cameraTarget.centerCoordinateDistance, start.centerCoordinateDistance, accuracy: 0.01)
+    }
+
+    func testAPinchScalesFromWhereItBegan() throws {
+        let (controller, window) = try tiltedMap()
+        defer { controller.stop(); window.isHidden = true; window.rootViewController = nil }
+        let start = controller.cameraTarget
         controller.beginPinch()
-        controller.pinch(scale: 2, center: CGPoint(x: 212, y: 127))
+        controller.pinch(scale: 1.5, center: CGPoint(x: 236, y: 127))
+        controller.pinch(scale: 2, center: CGPoint(x: 236, y: 127))
         XCTAssertEqual(controller.cameraTarget.centerCoordinateDistance,
                        NavigationCameraControls.clampedDistance(start.centerCoordinateDistance / 2), accuracy: 1)
         controller.endGesture()
+    }
+
+    /// North-up is flat and faces north while following; heading-up comes
+    /// back to the tilt. Turning the map in north-up leaves following.
+    func testNorthUpFollowsFlatAndRecenterReturnsToIt() throws {
+        let (controller, window) = try tiltedMap()
+        defer { controller.stop(); window.isHidden = true; window.rootViewController = nil }
+        XCTAssertEqual(controller.orientation, .headingUp)
+        // Not following: changing orientation turns the view in place.
+        controller.orientation = .northUp
+        XCTAssertEqual(controller.cameraTarget.pitch, 0, accuracy: 0.01)
+        XCTAssertEqual(controller.cameraTarget.heading, 0, accuracy: 0.01)
+        controller.recenter()
+        XCTAssertTrue(controller.isFollowing)
+        controller.beginRotation()
+        XCTAssertFalse(controller.isFollowing)
+        controller.endGesture()
+        controller.orientation = .headingUp
+        XCTAssertEqual(controller.cameraTarget.pitch, 45, accuracy: 0.5)
     }
 
     func testRecenterAndStopReportOnlyRealChanges() {
