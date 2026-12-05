@@ -888,4 +888,47 @@ final class TripPlannerTests: XCTestCase {
         XCTAssertTrue(h.fetches.inputs[2].contains(Self.point(500, -5000)), "the pick's southern stretch")
         XCTAssertEqual(choices.count, 1)
     }
+
+    // MARK: - Counting what the route drives past
+
+    /// At an intersection, on the corner, looking down the cross street:
+    /// the route crosses its view 8 m away.
+    private static let crossStreet = camera(20, east: 500, north: 8, direction: "180")
+    /// The same corner, looking away from the route.
+    private static let facingAway = camera(21, east: 500, north: 8, direction: "0")
+    /// No direction tag, 20 m off the route.
+    private static let undirected = SurveillanceCamera(osmID: 22, latitude: point(500, 20).latitude,
+                                                       longitude: point(500, 20).longitude,
+                                                       tags: ["surveillance:type": "ALPR"])
+
+    /// A route that drives through a camera's view at an intersection counts
+    /// it, as the map draws it there, even though the camera watches the
+    /// cross street. Only a camera facing away from the route doesn't.
+    func testARouteCountsTheCamerasWhoseViewItCrosses() {
+        let counted = Set(TripPlanner.camerasAlong(Self.straight, cameras: [Self.crossStreet, Self.facingAway,
+                                                                           Self.undirected, Self.offRoute]).map(\.id))
+        XCTAssertEqual(counted, [Self.crossStreet.id, Self.undirected.id])
+        XCTAssertEqual(TripPlanner.camerasAlong(Self.straight, cameras: [Self.onRoute]).map(\.id), [Self.onRoute.id],
+                       "a camera watching the route's own road still counts")
+    }
+
+    /// The owner's report, in synthetic form: the planner's pick detours
+    /// around a camera; the faster alternative drives straight through its
+    /// view at an intersection. The alternative must not read "No cameras".
+    @MainActor func testAFasterAlternativeThroughACamerasViewIsNotCountedAsClear() async {
+        let h = Harness(defaults: defaults)
+        h.fetches.reply = { _ in [Self.crossStreet] }
+        let around = [Self.point(0, 0), Self.point(0, 1500), Self.point(1000, 1500), Self.point(1000, 0)]
+        h.routes.reply = { _ in
+            var plan = Self.routePlan(around, km: 4, seconds: 1620, total: 1, marker: "around")
+            plan.candidates = [Self.routePlan(Self.straight, km: 1, seconds: 1140, total: 1, marker: "through")]
+            return plan
+        }
+        _ = await h.planner.selectRecent(Self.recent("Planned", Self.end))
+
+        guard case let .choices(choices) = await h.planner.routeChoices() else { return XCTFail("expected choices") }
+
+        XCTAssertEqual(choices.map { String(decoding: $0.plan.requestJSON, as: UTF8.self) }, ["around", "through"])
+        XCTAssertEqual(choices.map(\.cameraCount), [0, 1])
+    }
 }

@@ -156,6 +156,63 @@ enum CameraObservability {
     }
 }
 
+/// Which cameras a planned route drives past, for the counts a driver
+/// compares routes by: the route card's Cameras stat and CarPlay's route
+/// choices.
+///
+/// A camera counts when the route comes within 35 m of it (the planner's
+/// scoring radius) at a point inside its view wedge; a camera with no usable
+/// direction counts within the same 35 m. So a camera drawn on the line, its
+/// wedge across the road, is counted, including one at an intersection that
+/// watches the cross street the route drives across. Only a camera facing
+/// away from the route is left out, which the planner's own scoring still
+/// counts.
+///
+/// Speech keeps the stricter `CameraObservability` rule, which also needs
+/// the car to travel along the road the camera watches: a prompt should name
+/// a camera that photographs the car, while a route count should not call a
+/// route clear that drives through cameras.
+enum RouteCameraCount {
+    static let radiusMeters = CameraExposureGeometry.radiusMeters
+    /// Spacing of the points checked against a camera's wedge.
+    static let sampleMeters = 2.5
+
+    static func exposedIDs(path: [CLLocationCoordinate2D], cameras: [SurveillanceCamera]) -> Set<Int64> {
+        guard path.count > 1 else { return [] }
+        return Set(cameras.compactMap { counts($0, path: path) ? $0.id : nil })
+    }
+
+    static func counts(_ camera: SurveillanceCamera, path: [CLLocationCoordinate2D]) -> Bool {
+        let latitudeMargin = radiusMeters / 110_000
+        let longitudeMargin = latitudeMargin / max(0.01, cos(camera.latitude * .pi / 180))
+        let directed = !camera.directions.isEmpty
+        for (a, b) in zip(path, path.dropFirst()) {
+            guard camera.latitude >= min(a.latitude, b.latitude) - latitudeMargin,
+                  camera.latitude <= max(a.latitude, b.latitude) + latitudeMargin,
+                  camera.longitude >= min(a.longitude, b.longitude) - longitudeMargin,
+                  camera.longitude <= max(a.longitude, b.longitude) + longitudeMargin else { continue }
+            let projection = CameraExposureGeometry.project(camera.coordinate, onto: a, b, referenceLatitude: camera.latitude)
+            guard projection.distance <= radiusMeters else { continue }
+            guard directed else { return true }
+            // The stretch of the segment within the radius, sampled, since
+            // the nearest point may sit just outside a narrow wedge.
+            let length = CameraExposureGeometry.distance(a, b)
+            guard length > 0 else { return camera.isInFieldOfView(from: a) }
+            let reach = (radiusMeters * radiusMeters - projection.distance * projection.distance).squareRoot()
+            let center = projection.fraction * length
+            let lower = max(0, center - reach), upper = min(length, center + reach)
+            let count = max(1, Int(((upper - lower) / sampleMeters).rounded(.up)))
+            for step in 0...count {
+                let fraction = (lower + (upper - lower) * Double(step) / Double(count)) / length
+                let point = CLLocationCoordinate2D(latitude: a.latitude + (b.latitude - a.latitude) * fraction,
+                                                  longitude: a.longitude + (b.longitude - a.longitude) * fraction)
+                if camera.isInFieldOfView(from: point) { return true }
+            }
+        }
+        return false
+    }
+}
+
 struct CameraSpeechTrack {
     private(set) var fixes: [CLLocation] = []
 

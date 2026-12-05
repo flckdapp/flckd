@@ -799,9 +799,10 @@ final class TripPlanner {
         }
     }
 
-    /// The cameras that can see a path, by the driver-facing exposure rule.
+    /// The cameras a path drives past, by the route-count rule
+    /// (`RouteCameraCount`): within 35 m, inside the camera's view.
     nonisolated static func camerasAlong(_ coords: [CLLocationCoordinate2D], cameras: [SurveillanceCamera]) -> [SurveillanceCamera] {
-        let exposed = CameraObservability.RouteExposure.build(path: coords, cameras: cameras).exposedIDs
+        let exposed = RouteCameraCount.exposedIDs(path: coords, cameras: cameras)
         return cameras.filter { exposed.contains($0.id) }
     }
 

@@ -1482,13 +1482,23 @@ places; see [AGENTS.md](AGENTS.md).
 
 ### Exposure counts and locked speech diagnostics
 
-The route card, camera speech and trip counts use the same
-CameraObservability.RouteExposure windows, after the user's camera-type filter.
-Route choice does not: the planner
-keeps scoring any camera within 35 m of a candidate, regardless of facing unless
-FOV avoidance is on, so avoidance stays conservative and planning cost is
-unchanged. Physical exclusion polygons keep their original full-circle behavior.
-The route card can therefore show fewer cameras than the planner avoided. Counts mean unique cameras whose
+Camera speech and trip counts use CameraObservability.RouteExposure windows,
+after the user's camera-type filter. The route card's Cameras stat and
+CarPlay's route choices count a planned route differently
+(`RouteCameraCount`, via `TripPlanner.camerasAlong`): a camera counts when the
+route passes within 35 m of it inside its view wedge, or within 35 m when it
+has no usable direction. The speech rule also needs the car to travel along
+the road the camera watches, so it rejects a route that drives straight
+across a camera's view at an intersection; used for route counts, that let a
+faster route through several intersection cameras read "No cameras" beside
+the planner's detour around them, while the map drew those cameras on its
+line. A route count must agree with what is drawn, and a prompt should name
+only a camera that photographs the car, so the two rules differ on purpose.
+The planner keeps scoring any camera within 35 m of a candidate, regardless
+of facing unless FOV avoidance is on, so avoidance stays conservative and
+planning cost is unchanged; the route count differs from it only by leaving
+out cameras that face away from the route. Physical exclusion polygons keep
+their original full-circle behavior. Trip counts mean unique cameras whose
 observable window the car actually traversed, not the nearest camera inside a
 200 m banner radius. Navigation has its own tally (including ALPR/speed/other),
 while the map trip tally uses the same rule and the course-based predicate when
