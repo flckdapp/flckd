@@ -155,6 +155,10 @@ final class TripPlanner {
     /// network.
     typealias PlaceResolver = @MainActor (MKLocalSearchCompletion) async throws -> MKMapItem?
 
+    /// Runs a nearby category search. Production uses `MKLocalSearch`; tests
+    /// substitute one that needs no network.
+    typealias NearbySearch = @MainActor (MKLocalSearch.Request) async throws -> [MKMapItem]
+
     private static let log = Logger(subsystem: "io.vws.app.flckd", category: "routing")
 
     /// Half-width of the start-to-end box cameras are fetched for.
@@ -210,6 +214,7 @@ final class TripPlanner {
     @ObservationIgnored private let fetchCameras: CameraFetch
     @ObservationIgnored private let planRoute: RoutePlanning
     @ObservationIgnored private let resolvePlace: PlaceResolver
+    @ObservationIgnored private let searchNearbyPlaces: NearbySearch
     @ObservationIgnored private let currentLocation: LocationReader
     @ObservationIgnored private let regionContaining: (CLLocationCoordinate2D) -> USStateBounds?
     @ObservationIgnored private let installedRegionIDs: () -> Set<String>
@@ -237,6 +242,7 @@ final class TripPlanner {
         fetchCameras: CameraFetch? = nil,
         planRoute: RoutePlanning? = nil,
         resolvePlace: PlaceResolver? = nil,
+        searchNearby: NearbySearch? = nil,
         currentLocation: LocationReader? = nil,
         regionContaining: @escaping (CLLocationCoordinate2D) -> USStateBounds? = USStateBounds.region(containing:),
         installedRegionIDs: @escaping () -> Set<String> = { Set(RegionStore.installedRegions().map(\.id)) }
@@ -271,6 +277,9 @@ final class TripPlanner {
             let search = MKLocalSearch(request: MKLocalSearch.Request(completion: completion))
             return try await search.start().mapItems.first
         }
+        self.searchNearbyPlaces = searchNearby ?? { request in
+            try await MKLocalSearch(request: request).start().mapItems
+        }
         self.regionContaining = regionContaining
         self.installedRegionIDs = installedRegionIDs
         recents = RecentsStore.load(from: defaults)
@@ -293,6 +302,21 @@ final class TripPlanner {
     /// Drops the completer's results; a pending debounced query still runs.
     func clearCompletions() {
         searchCompleter.results = []
+    }
+
+    /// Places of `category` around the user's latest fix, nearest first, at
+    /// most `limit`. Searching sends Apple the category's name and the area
+    /// around the fix, as typing it in the search field would (PRIVACY.md).
+    /// Changes no planner state, so a result arriving after the user moved on
+    /// does nothing unless the caller uses it.
+    func searchNearby(_ category: PlaceCategory, limit: Int = PlaceCategory.resultLimit) async -> NearbyOutcome {
+        guard let location = currentLocation() else { return .failed(.locationUnavailable) }
+        do {
+            let items = try await searchNearbyPlaces(category.request(around: location.coordinate))
+            return .places(NearbyPlace.sorted(items, from: location, limit: limit))
+        } catch {
+            return .failed(.searchUnavailable)
+        }
     }
 
     private func search(_ query: String) {
@@ -363,6 +387,18 @@ final class TripPlanner {
         RecentsStore.add(name: recent.name, subtitle: recent.subtitle, coordinate: coordinate, in: defaults)
         recents = RecentsStore.load(from: defaults)
 
+        return await plan(to: item)
+    }
+
+    /// Plans to a place found by a category search and records it as a
+    /// recent.
+    func selectPlace(_ place: NearbyPlace) async -> PlanOutcome {
+        let item = place.mapItem
+        destination = item
+        isPlanning = true
+        status = .locating
+        RecentsStore.add(name: place.name, subtitle: place.subtitle, coordinate: place.coordinate, in: defaults)
+        recents = RecentsStore.load(from: defaults)
         return await plan(to: item)
     }
 

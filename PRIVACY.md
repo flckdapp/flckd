@@ -231,7 +231,7 @@ enforces that.
 |---|---|---|
 | **DeFlock CDN**<br>`cdn.deflock.me` | The public camera index, then the 20-degree ALPR data tile or tiles that intersect the grid cell being loaded. A tile name reveals a coarse area, not an exact position. | While the app is open: when a cell is loaded and its tile is missing or out of date |
 | **OpenStreetMap Overpass**<br>`overpass.deflock.org`, then `overpass-api.de` if that fails | A fallback only. One whole-degree grid cell, as four integers: for speed cameras until you have downloaded a routing region, and for every camera type while the DeFlock CDN is unavailable. The cell is fixed to the global degree grid, not to you: every phone in the same cell sends the same bytes. The query is sent in the request body, not the URL. | Only in those two cases, the first time you are in a cell, view one on the map (the phone's, or the car's, which loads the cells within the fetch radius of the car), or plan a route through one; then not again for that cell for a day. Never if you have a region and DeFlock is up |
-| **Apple (MapKit)** | Map tiles for the area you're viewing. In the route search field, the text you type plus the map region. | While the map, the route search or the navigation screen is open |
+| **Apple (MapKit)** | Map tiles for the area you're viewing. In the route search field, the text you type plus the map region. For a nearby search (Gas, Food, Coffee, Parking, EV Charging), the category's name, as if typed, plus a square from 4 to 30 km across centred on where you are. | While the map, the route search or the navigation screen is open, and when you pick a nearby category |
 | **Tile server**<br>default `tiles.flckd.app` (a Cloudflare R2 bucket), configurable | The catalog, which region pack you're downloading, and the national speed-camera file, which is the same for everyone. Nothing about your position. | When you open Offline Routing in Settings, and while a region download is running. Once you have downloaded a region, also once a day when the app opens, to check for updates; with "Update Automatically" on (the default), newer regions download on Wi-Fi and a newer speed-camera file on any network. |
 | **ALPRWatch**<br>`alprwatch.org` | Nothing about you. A static file download. | Only if you switch on "Show Suspected Locations", which is off by default |
 
@@ -268,15 +268,16 @@ and the choice is yours on every tap.
 
 ### In plain terms
 
-Your route is private, and no server learns where you are to closer than a
-large area.
+Your route is private, and apart from what Apple's map and search see, no
+server learns where you are to closer than a large area.
 
 Nobody learns where you're driving, because the route is computed on your
 phone. Speed and red-light cameras come from a file you downloaded with
 your region; everyone gets the same file, so it says nothing about you.
 DeFlock receives requests for the 20-degree tiles that hold ALPR data for
-the area being loaded. Apple sees which part of the world you're looking at
-and what you type into the search field.
+the area being loaded. Apple sees which part of the world you're looking at,
+what you type into the search field, and, when you look for a kind of place
+nearby, that kind of place and where you are.
 
 Overpass is the fallback. Before you have downloaded a region, or while
 DeFlock is down, the app asks it for camera data one whole-degree grid cell

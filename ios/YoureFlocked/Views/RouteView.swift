@@ -21,6 +21,12 @@ struct RouteView: View {
 
     @State private var showOfflineRoutingSheet = false
 
+    // Nearby category search (Gas, Food, ...), shown in place of recents.
+    @State private var nearbyCategory: PlaceCategory?
+    @State private var nearbyPlaces: [NearbyPlace] = []
+    @State private var nearbyError: TripPlanningError?
+    @State private var nearbyLoading = false
+
     // Sheet control
     @State private var sheetDetent: PresentationDetent = .fraction(0.25)
     @State private var isSheetPresented = false
@@ -157,6 +163,7 @@ struct RouteView: View {
         }
         .onChange(of: searchText) { _, newValue in
             if !newValue.isEmpty {
+                clearNearby()
                 if planner.error != nil { planner.dismissError() }
                 planner.queryChanged(newValue)
                 if planner.result == nil && !planner.isPlanning {
@@ -383,7 +390,10 @@ struct RouteView: View {
                         title: "Search unavailable",
                         message: error.phoneMessage
                     )
+                } else if searchText.isEmpty, let category = nearbyCategory {
+                    nearbyList(category)
                 } else if searchText.isEmpty {
+                    categoryChips
                     recentsList
                 } else if planner.isSearching && planner.completions.isEmpty {
                     HStack(spacing: 10) {
@@ -443,6 +453,66 @@ struct RouteView: View {
                     icon: "clock.arrow.circlepath"
                 ) {
                     selectRecent(recent)
+                }
+            }
+        }
+    }
+
+    /// The categories `TripPlanner.searchNearby` offers, as on CarPlay.
+    private var categoryChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(PlaceCategory.allCases) { category in
+                    Button {
+                        searchNearby(category)
+                    } label: {
+                        Label(category.title, systemImage: category.symbolName)
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("category-\(category.rawValue)")
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .padding(.top, 12)
+    }
+
+    @ViewBuilder
+    private func nearbyList(_ category: PlaceCategory) -> some View {
+        HStack {
+            Text("\(category.title) nearby")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Back") { clearNearby() }
+                .font(.footnote)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        if nearbyLoading {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Searching…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.top, 24)
+            .frame(maxWidth: .infinity)
+        } else if let error = nearbyError {
+            searchStatusView(icon: "wifi.exclamationmark", title: "Search unavailable", message: error.phoneMessage)
+        } else if nearbyPlaces.isEmpty {
+            searchStatusView(icon: category.symbolName, title: "Nothing nearby",
+                             message: "No \(category.title.lowercased()) found close to you.")
+        } else {
+            ForEach(nearbyPlaces) { place in
+                searchResultRow(
+                    title: place.name,
+                    subtitle: [formatDistance(place.distanceMeters), place.subtitle]
+                        .filter { !$0.isEmpty }.joined(separator: " \u{00B7} "),
+                    icon: category.symbolName
+                ) {
+                    selectPlace(place)
                 }
             }
         }
@@ -716,6 +786,40 @@ struct RouteView: View {
         plan { await planner.selectRecent(recent) }
     }
 
+    private func searchNearby(_ category: PlaceCategory) {
+        nearbyCategory = category
+        nearbyPlaces = []
+        nearbyError = nil
+        nearbyLoading = true
+        Task {
+            let outcome = await planner.searchNearby(category)
+            // A later tap, typing or clearing has moved on.
+            guard nearbyCategory == category, nearbyLoading else { return }
+            nearbyLoading = false
+            switch outcome {
+            case .places(let places): nearbyPlaces = places
+            case .failed(let error): nearbyError = error
+            }
+        }
+    }
+
+    private func clearNearby() {
+        nearbyCategory = nil
+        nearbyPlaces = []
+        nearbyError = nil
+        nearbyLoading = false
+    }
+
+    private func selectPlace(_ place: NearbyPlace) {
+        searchText = place.name
+        searchFocused = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+
+        isSheetPresented = true
+        sheetDetent = .fraction(0.25)
+        plan { await planner.selectPlace(place) }
+    }
+
     /// Runs a planner request and arranges the panel and map for its outcome.
     ///
     /// `Task.immediate` runs the planner's synchronous start (the busy state,
@@ -745,6 +849,7 @@ struct RouteView: View {
 
     private func clearAll() {
         searchText = ""
+        clearNearby()
         planner.reset()
         isSheetPresented = false
         cameraPosition = .userLocation(fallback: .automatic)

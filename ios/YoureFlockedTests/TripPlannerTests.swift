@@ -126,6 +126,7 @@ final class TripPlannerTests: XCTestCase {
         let fetches = Stub<BoundingBox, [SurveillanceCamera]> { _ in [] }
         let routes = Stub<RouteCall, RoutePlan> { _ in TripPlannerTests.routePlan(TripPlannerTests.straight) }
         let places = Stub<String, MKMapItem?> { _ in nil }
+        let nearby = Stub<MKLocalSearch.Request, [MKMapItem]> { _ in [] }
         let planner: TripPlanner
 
         init(defaults: UserDefaults, location: CLLocationCoordinate2D? = TripPlannerTests.start) {
@@ -139,7 +140,7 @@ final class TripPlannerTests: XCTestCase {
                 liveActivityManager: LiveActivityManager(activityRequestsEnabled: false),
                 routingService: routingService
             )
-            let fetches = fetches, routes = routes, places = places
+            let fetches = fetches, routes = routes, places = places, nearby = nearby
             planner = TripPlanner(
                 locationManager: locationManager,
                 cameraStore: cameraStore,
@@ -151,6 +152,7 @@ final class TripPlannerTests: XCTestCase {
                     try await routes.call(RouteCall(cameraIDs: Set(cameras.map(\.id)), level: level, pass: pass))
                 },
                 resolvePlace: { completion in try await places.call(completion.title) },
+                searchNearby: { request in try await nearby.call(request) },
                 currentLocation: { fix },
                 regionContaining: TripPlannerTests.testRegion,
                 installedRegionIDs: { [] }
@@ -745,5 +747,47 @@ final class TripPlannerTests: XCTestCase {
         XCTAssertFalse(h.planner.startGuidance(with: stale))
         XCTAssertFalse(h.planner.startAttempted)
         XCTAssertEqual(h.planner.plan?.requestJSON, Data("newer".utf8))
+    }
+
+    // MARK: - Nearby categories
+
+    @MainActor func testNearbySearchAsksAroundTheFixAndSortsNearestFirst() async {
+        let h = Harness(defaults: defaults)
+        h.nearby.reply = { _ in [Self.place(Self.point(3000, 0), name: "Far"), Self.place(Self.point(200, 0), name: "Near"),
+                                 Self.place(Self.point(900, 0), name: "Middle")] }
+
+        guard case let .places(places) = await h.planner.searchNearby(.gas, limit: 2) else { return XCTFail("expected places") }
+
+        XCTAssertEqual(places.map(\.name), ["Near", "Middle"])
+        XCTAssertEqual(places[0].distanceMeters, 200, accuracy: 2)
+        XCTAssertEqual(h.nearby.inputs.count, 1)
+        XCTAssertEqual(h.nearby.inputs[0].naturalLanguageQuery, PlaceCategory.gas.query)
+        XCTAssertEqual(h.nearby.inputs[0].region.center.latitude, Self.start.latitude, accuracy: 1e-9)
+        XCTAssertEqual(h.nearby.inputs[0].region.center.longitude, Self.start.longitude, accuracy: 1e-9)
+    }
+
+    @MainActor func testNearbySearchFailuresAreConditions() async {
+        let noFix = Harness(defaults: defaults, location: nil)
+        guard case .failed(.locationUnavailable) = await noFix.planner.searchNearby(.food) else { return XCTFail("no fix") }
+        XCTAssertTrue(noFix.nearby.inputs.isEmpty, "nothing is sent without a fix")
+
+        let h = Harness(defaults: defaults)
+        h.nearby.reply = { _ in throw FetchFailed() }
+        guard case .failed(.searchUnavailable) = await h.planner.searchNearby(.food) else { return XCTFail("offline") }
+    }
+
+    @MainActor func testSelectingANearbyPlaceRecordsItAndPlans() async {
+        let h = Harness(defaults: defaults)
+        h.nearby.reply = { _ in [Self.place(Self.end, name: "Fuel")] }
+        guard case let .places(places) = await h.planner.searchNearby(.gas), let fuel = places.first else {
+            return XCTFail("expected a place")
+        }
+
+        let outcome = await h.planner.selectPlace(fuel)
+
+        XCTAssertEqual(outcome, .planned)
+        XCTAssertEqual(h.planner.destination?.name, "Fuel")
+        XCTAssertEqual(h.planner.recents.map(\.name), ["Fuel"])
+        XCTAssertNotNil(h.planner.result)
     }
 }
