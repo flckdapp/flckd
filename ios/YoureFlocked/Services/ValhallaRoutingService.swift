@@ -128,6 +128,10 @@ actor ValhallaRoutingService {
     /// from north. Supplying it on a reroute makes Loki snap the origin to the
     /// road the car is actually on rather than the nearest edge, which would
     /// otherwise open the route with a U-turn across the carriageway.
+    ///
+    /// `alternatives` is how many distinct runner-up routes to keep on the
+    /// plan (`RoutePlan.alternatives`), for a preview that offers route
+    /// choices. Reroutes ask for none.
     func routeWithProgressiveAvoidance(
         from start: CLLocationCoordinate2D,
         to end: CLLocationCoordinate2D,
@@ -135,11 +139,13 @@ actor ValhallaRoutingService {
         useFOV: Bool = false,
         costing: String = "auto",
         level: AvoidanceLevel = .balanced,
-        heading: Double? = nil
+        heading: Double? = nil,
+        alternatives: Int = 0
     ) async throws -> RoutePlan {
         try await planProgressiveAvoidance(
             from: start, to: end, cameras: cameras,
             useFOV: useFOV, costing: costing, level: level, heading: heading,
+            alternatives: alternatives,
             trace: PlanTrace()
         )
     }
@@ -158,7 +164,8 @@ actor ValhallaRoutingService {
         level: AvoidanceLevel = .balanced,
         heading: Double? = nil,
         trigger: RoutePlanSample.Trigger = .initial,
-        speedMps: Double? = nil
+        speedMps: Double? = nil,
+        alternatives: Int = 0
     ) async throws -> RoutePlan {
         let watch = Stopwatch()
         let metrics = RoutePlanAccumulator()
@@ -198,6 +205,7 @@ actor ValhallaRoutingService {
             let result = try await planProgressiveAvoidance(
                 from: start, to: end, cameras: cameras,
                 useFOV: useFOV, costing: costing, level: level, heading: heading,
+                alternatives: alternatives,
                 trace: PlanTrace(metrics: metrics)
             )
             await publish(
@@ -221,6 +229,7 @@ actor ValhallaRoutingService {
         costing: String,
         level: AvoidanceLevel,
         heading: Double?,
+        alternatives: Int,
         trace: PlanTrace
     ) async throws -> RoutePlan {
         let corridorCameras = camerasInCorridor(from: start, to: end, cameras: cameras, bufferKm: Self.corridorBufferKm)
@@ -380,9 +389,9 @@ actor ValhallaRoutingService {
             }
         }
 
-        guard let best = pool.min(by: { a, b in
-            if a.exposure != b.exposure { return a.exposure < b.exposure }
-            return a.route.timeSeconds < b.route.timeSeconds
+        guard let bestIndex = pool.indices.min(by: { a, b in
+            if pool[a].exposure != pool[b].exposure { return pool[a].exposure < pool[b].exposure }
+            return pool[a].route.timeSeconds < pool[b].route.timeSeconds
         }) else {
             // Nothing routable at all: surface the plain attempt's error.
             let attempt = try await routeCandidates(from: start, to: end, avoiding: [], useFOV: useFOV, costing: costing, level: level, radiusOverride: nil, heading: heading, trace: trace)
@@ -397,18 +406,41 @@ actor ValhallaRoutingService {
             )
         }
 
+        let best = pool[bestIndex]
         Self.log.info("plan winner: \(Int(best.route.timeSeconds))s exposure=\(best.exposure) of \(totalCount) corridor cameras")
         #if DEBUG
         trace.metrics?.winningStep = best.step
         trace.metrics?.unfencedCameras = best.unfenced
         trace.metrics?.refinementBudgetLeft = refinementBudget
         #endif
+        var runnersUp: [RoutePlan] = []
+        if alternatives > 0 {
+            // Best first, by the same order as the winner, so `distinct`
+            // keeps the better of two routes along the same roads. Each
+            // keeps its own request and index, so guidance can re-issue it.
+            let others = pool.indices.filter { $0 != bestIndex }.sorted {
+                (pool[$0].exposure, pool[$0].route.timeSeconds, $0) < (pool[$1].exposure, pool[$1].route.timeSeconds, $1)
+            }
+            let kept = RouteChoices.distinct([bestIndex] + others, limit: alternatives + 1) { pool[$0].route.coordinates }
+            runnersUp = kept.dropFirst().map { index in
+                let entry = pool[index]
+                return RoutePlan(
+                    route: entry.route,
+                    avoidedCount: totalCount - entry.exposure,
+                    totalCount: totalCount,
+                    requestJSON: entry.requestJSON,
+                    candidateIndex: entry.candidateIndex
+                )
+            }
+            Self.log.info("plan alternatives: \(runnersUp.count) distinct of \(pool.count - 1)")
+        }
         return RoutePlan(
             route: best.route,
             avoidedCount: totalCount - best.exposure,
             totalCount: totalCount,
             requestJSON: best.requestJSON,
-            candidateIndex: best.candidateIndex
+            candidateIndex: best.candidateIndex,
+            alternatives: runnersUp
         )
     }
 
@@ -824,12 +856,18 @@ struct ValhallaRoute: Sendable {
 /// different response format. `requestJSON` is the final rung of the
 /// progressive-avoidance loop, the request that actually produced `route`, and
 /// `candidateIndex` is that route's position in the order [trip, alternates].
+///
+/// `alternatives` are other routes from the same plan that follow different
+/// roads, best first by the planner's own score, each with its own request
+/// and index. Only a preview asks for them; a guidance reroute leaves the list
+/// empty, and so does an alternative itself.
 struct RoutePlan: Sendable {
     let route: ValhallaRoute
     let avoidedCount: Int
     let totalCount: Int
     let requestJSON: Data
     let candidateIndex: Int
+    var alternatives: [RoutePlan] = []
 }
 
 struct ValhallaManeuver {

@@ -654,4 +654,96 @@ final class TripPlannerTests: XCTestCase {
         let retried = await h.planner.retry()
         XCTAssertNil(retried, "nothing left to retry")
     }
+
+    // MARK: - Route choices
+
+    /// The planner's pick along the corridor, with two runners-up: a detour
+    /// outside the corridor box that saves time, and a slower copy of the
+    /// pick that offers nothing.
+    private static func planWithAlternatives() -> RoutePlan {
+        var plan = routePlan(straight, km: 1, seconds: 200, total: 2, marker: "winner")
+        plan.alternatives = [
+            routePlan(detour, km: 10, seconds: 100, total: 2, marker: "detour"),
+            routePlan(straight, km: 1, seconds: 190, total: 2, marker: "copy"),
+        ]
+        return plan
+    }
+
+    @MainActor func testRouteChoicesNeedAFinishedPlan() async {
+        let h = Harness(defaults: defaults)
+        guard case .unavailable = await h.planner.routeChoices() else { return XCTFail("no plan yet") }
+    }
+
+    @MainActor func testRouteChoicesFetchAlongAlternativesAndKeepOnlyRealChoices() async {
+        let h = Harness(defaults: defaults)
+        h.fetches.reply = { box in box.contains(Self.point(500, 5000)) ? [Self.onRoute, Self.onDetour] : [Self.onRoute] }
+        h.routes.reply = { _ in Self.planWithAlternatives() }
+        _ = await h.planner.selectRecent(Self.recent("Planned", Self.end))
+        XCTAssertEqual(h.fetches.inputs.count, 1, "the pick stayed in the corridor")
+
+        guard case let .choices(choices) = await h.planner.routeChoices() else { return XCTFail("expected choices") }
+
+        XCTAssertEqual(h.fetches.inputs.count, 2, "one fetch for the detour, none for the copy inside the corridor")
+        XCTAssertTrue(h.fetches.inputs[1].contains(Self.point(500, 5000)))
+        XCTAssertEqual(choices.map { String(decoding: $0.plan.requestJSON, as: UTF8.self) }, ["winner", "detour"])
+        XCTAssertEqual(choices.map(\.id), [0, 1])
+        XCTAssertEqual(choices[0].exposedCameras.map(\.id), [Self.onRoute.id])
+        XCTAssertEqual(Set(choices[1].cameras.map(\.id)), [Self.onRoute.id, Self.onDetour.id],
+                       "the detour's cameras count for every choice")
+        XCTAssertEqual(choices[1].exposedCameras.map(\.id),
+                       TripPlanner.camerasAlong(Self.detour, cameras: choices[1].cameras).map(\.id))
+        XCTAssertEqual(choices[1].distanceMeters, 10_000)
+        XCTAssertEqual(choices[1].corridorCameraCount, 2)
+        // Asking changes nothing the phone shows.
+        XCTAssertEqual(h.planner.plan?.requestJSON, Data("winner".utf8))
+        XCTAssertEqual(h.planner.routeCameras.map(\.id), [Self.onRoute.id])
+    }
+
+    @MainActor func testAResetDuringTheChoicesFetchSupersedesThem() async {
+        let h = Harness(defaults: defaults)
+        h.routes.reply = { _ in Self.planWithAlternatives() }
+        _ = await h.planner.selectRecent(Self.recent("Planned", Self.end))
+        h.fetches.hold = [1]
+        let choices = Task { await h.planner.routeChoices() }
+        await h.fetches.waitUntilHeld(1)
+        h.planner.reset()
+        h.fetches.release(1, returning: [Self.onDetour])
+        guard case .superseded = await choices.value else { return XCTFail("expected superseded") }
+        XCTAssertTrue(h.planner.routeCameras.isEmpty)
+    }
+
+    @MainActor func testChoosingAnAlternativeMakesItThePreviewedRoute() async {
+        let h = Harness(defaults: defaults)
+        h.fetches.reply = { _ in [Self.onRoute] }
+        h.routes.reply = { _ in Self.planWithAlternatives() }
+        _ = await h.planner.selectRecent(Self.recent("Planned", Self.end))
+        guard case let .choices(choices) = await h.planner.routeChoices(), choices.count == 2 else {
+            return XCTFail("expected two choices")
+        }
+
+        XCTAssertTrue(h.planner.choose(choices[1]))
+
+        XCTAssertEqual(h.planner.plan?.requestJSON, Data("detour".utf8))
+        XCTAssertEqual(h.planner.result?.timeSeconds, 100)
+        XCTAssertEqual(h.planner.result?.distanceMeters, 10_000)
+        XCTAssertEqual(h.planner.result?.coordinates.count, Self.detour.count)
+        XCTAssertEqual(h.planner.exposedRouteCameras.map(\.id), choices[1].exposedCameras.map(\.id))
+        XCTAssertEqual(h.planner.result?.cameraCount, choices[1].exposedCameras.count)
+    }
+
+    @MainActor func testAStaleChoiceCannotBeChosenOrStarted() async {
+        let h = Harness(defaults: defaults)
+        h.routes.reply = { _ in Self.planWithAlternatives() }
+        _ = await h.planner.selectRecent(Self.recent("Planned", Self.end))
+        guard case let .choices(old) = await h.planner.routeChoices(), let stale = old.last else {
+            return XCTFail("expected choices")
+        }
+        h.routes.reply = { _ in Self.routePlan(Self.straight, marker: "newer") }
+        _ = await h.planner.selectRecent(Self.recent("Elsewhere", Self.end))
+
+        XCTAssertFalse(h.planner.choose(stale))
+        XCTAssertFalse(h.planner.startGuidance(with: stale))
+        XCTAssertFalse(h.planner.startAttempted)
+        XCTAssertEqual(h.planner.plan?.requestJSON, Data("newer".utf8))
+    }
 }

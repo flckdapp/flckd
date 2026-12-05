@@ -47,6 +47,33 @@ struct RouteResult {
     let maneuvers: [ValhallaManeuver]
 }
 
+// MARK: - Route Choice
+
+/// One of the routes a preview can offer for the current destination
+/// (`TripPlanner.routeChoices`). The first is always the planner's own pick,
+/// the route the phone previews.
+struct RouteChoice: Identifiable {
+    /// Position among the choices; 0 is the planner's pick.
+    let id: Int
+    let plan: RoutePlan
+    /// The cameras that can see this route, counted the way the phone's
+    /// Cameras stat counts them, against every camera fetched for the
+    /// choices, so routes outside the original corridor are counted too.
+    let exposedCameras: [SurveillanceCamera]
+    /// Every camera fetched for the choices: the plan's own plus any along
+    /// alternatives outside the boxes the plan fetched. Guidance on this
+    /// route gets these, as it gets `routeCameras` for the planner's pick.
+    let cameras: [SurveillanceCamera]
+    /// The planner request this choice belongs to. A newer plan or a reset
+    /// makes it stale, and a stale choice can't be chosen.
+    let generation: Int
+
+    var distanceMeters: Double { plan.route.distanceKm * 1000 }
+    var timeSeconds: Double { plan.route.timeSeconds }
+    /// The cameras the plan's corridor held, as in the phone's summary.
+    var corridorCameraCount: Int { plan.totalCount }
+}
+
 // MARK: - Trip Planner
 
 /// Destination search, recents and camera-avoiding route planning, with no
@@ -76,6 +103,15 @@ final class TripPlanner {
         case planned
         case failed(TripPlanningError)
         /// A newer request or a reset took over; nothing was changed.
+        case superseded
+    }
+
+    /// What `routeChoices` found.
+    enum ChoicesOutcome {
+        case choices([RouteChoice])
+        /// There's no finished plan to offer choices for.
+        case unavailable
+        /// A newer request or a reset took over while cameras were fetched.
         case superseded
     }
 
@@ -184,6 +220,9 @@ final class TripPlanner {
     /// level doesn't plan again.
     @ObservationIgnored private(set) var lastRoutedLevel = AvoidanceLevel.balanced.rawValue
     @ObservationIgnored private var generation = 0
+    /// The boxes the current plan fetched cameras for, so route choices only
+    /// fetch for the parts of alternatives outside them.
+    @ObservationIgnored private var fetchedBoxes: [BoundingBox] = []
 
     /// `routingService` is the app's one instance, shared with guidance
     /// reroutes. It keeps no per-plan state: each call carries its own debug
@@ -212,15 +251,18 @@ final class TripPlanner {
         // avoidance lets a route pass directly behind a camera pole, which
         // looks wrong on the map.
         self.planRoute = planRoute ?? { from, to, cameras, level, pass in
+            // Every plan here is for a preview, so keep the runners-up a
+            // preview can offer as route choices.
             #if DEBUG
             try await routingService.timedRouteWithProgressiveAvoidance(
                 from: from, to: to, cameras: cameras,
-                useFOV: false, level: level, trigger: pass == .initial ? .initial : .recheck
+                useFOV: false, level: level, trigger: pass == .initial ? .initial : .recheck,
+                alternatives: RouteChoices.maxAlternatives
             )
             #else
             try await routingService.routeWithProgressiveAvoidance(
                 from: from, to: to, cameras: cameras,
-                useFOV: false, level: level
+                useFOV: false, level: level, alternatives: RouteChoices.maxAlternatives
             )
             #endif
         }
@@ -377,6 +419,7 @@ final class TripPlanner {
         do {
             status = .fetchingCameras
             let bounds = Self.corridorBounds(from: userLocation, to: destCoord, bufferKm: Self.corridorFetchBufferKm)
+            fetchedBoxes = [bounds]
             // Use the same merged source as the Map tab (DeFlock CDN bulk
             // ALPRs plus Overpass speed cameras) so routes see every camera
             // the map shows.
@@ -409,6 +452,7 @@ final class TripPlanner {
                 let routeBox = Self.boundsOfCoordinates(routed.route.coordinates, bufferKm: Self.routeFetchBufferKm)
                 var extra = (try? await fetchCameras(routeBox)) ?? []
                 guard isCurrent(token) else { return .superseded }
+                fetchedBoxes.append(routeBox)
                 extra += cameraStore.cameras.filter { routeBox.contains($0.coordinate) }
                 var grew = false
                 for cam in extra where byID[cam.id] == nil {
@@ -486,6 +530,81 @@ final class TripPlanner {
         }
     }
 
+    // MARK: - Route choices
+
+    /// Up to `limit` routes to the current destination that differ in a way
+    /// a driver would care about, for a preview that offers route choices.
+    ///
+    /// The first choice is the current plan, unchanged. The others come from
+    /// the plan's `alternatives`. An alternative that leaves the boxes the
+    /// plan fetched cameras for gets its own fetch along its route, as the
+    /// plan's own detour recheck does, so its count isn't low for want of
+    /// data. Every route is then counted the way the phone's Cameras stat
+    /// is (`camerasAlong`), and `RouteChoices.select` keeps the routes that
+    /// offer fewer cameras or real time saved.
+    ///
+    /// Changes no planner state: the phone keeps previewing the planner's
+    /// pick until a choice is started. A newer request or a reset during a
+    /// fetch makes the result `.superseded`.
+    func routeChoices(limit: Int = RouteChoices.previewLimit) async -> ChoicesOutcome {
+        guard !isPlanning, let plan else { return .unavailable }
+        let token = generation
+        var byID = Dictionary(routeCameras.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var boxes = fetchedBoxes
+        let candidates = [plan] + plan.alternatives
+        for alternative in plan.alternatives {
+            let coordinates = alternative.route.coordinates
+            guard coordinates.contains(where: { point in !boxes.contains { $0.contains(point) } }) else { continue }
+            let box = Self.boundsOfCoordinates(coordinates, bufferKm: Self.routeFetchBufferKm)
+            let fetched = (try? await fetchCameras(box)) ?? []
+            guard isCurrent(token) else { return .superseded }
+            for camera in fetched + cameraStore.cameras.filter({ box.contains($0.coordinate) }) where byID[camera.id] == nil {
+                byID[camera.id] = camera
+            }
+            boxes.append(box)
+        }
+        let cameras = Array(byID.values)
+        let exposures = candidates.map { Self.camerasAlong($0.route.coordinates, cameras: cameras) }
+        let scores = zip(candidates, exposures).map { RouteChoices.Score(cameras: $1.count, seconds: $0.route.timeSeconds) }
+        let picked = RouteChoices.select(scores, limit: limit)
+        return .choices(picked.enumerated().map { position, index in
+            RouteChoice(id: position, plan: candidates[index], exposedCameras: exposures[index],
+                        cameras: cameras, generation: token)
+        })
+    }
+
+    /// Makes `choice` the previewed route, as if the planner had picked it:
+    /// `plan`, `result` and the cameras follow it, so guidance starts on it
+    /// and the phone shows it. False, changing nothing, when the choice is
+    /// from an older request or a plan is running.
+    @discardableResult
+    func choose(_ choice: RouteChoice) -> Bool {
+        guard choice.generation == generation, !isPlanning, plan != nil else { return false }
+        let route = choice.plan.route
+        plan = choice.plan
+        routeCameras = choice.cameras
+        exposedRouteCameras = choice.exposedCameras
+        result = RouteResult(
+            coordinates: route.coordinates,
+            distanceMeters: route.distanceKm * 1000,
+            timeSeconds: route.timeSeconds,
+            cameraCount: choice.exposedCameras.count,
+            avoidanceInfo: Self.avoidanceSummary(totalCount: choice.plan.totalCount, exposedCount: choice.exposedCameras.count),
+            maneuvers: route.maneuvers
+        )
+        return true
+    }
+
+    /// Starts guidance on `choice`, through `startGuidance()`. False, with
+    /// nothing changed, when guidance is already starting or running or the
+    /// choice is stale.
+    @discardableResult
+    func startGuidance(with choice: RouteChoice) -> Bool {
+        guard !navigationController.isStarting, !navigationController.isActive, choose(choice) else { return false }
+        startGuidance()
+        return startAttempted
+    }
+
     #if DEBUG
     /// Debug only: plans to `place` as the destination without adding it to
     /// recents, for CarPlay's scripted drive (`CarPlayDebugSimulation`).
@@ -513,6 +632,7 @@ final class TripPlanner {
         startAttempted = false
         routeCameras = []
         exposedRouteCameras = []
+        fetchedBoxes = []
         error = nil
         status = nil
         isPlanning = false
