@@ -197,6 +197,8 @@ final class TripPlanner {
     private(set) var missingHomeRegion: USStateBounds?
 
     var completions: [MKLocalSearchCompletion] { searchCompleter.results }
+    /// The query `completions` answer, once the completer has answered one.
+    var completionsQuery: String? { searchCompleter.resultsQuery }
     var isSearching: Bool { searchCompleter.isSearching }
     var searchError: TripPlanningError? { searchCompleter.failed ? .searchUnavailable : nil }
 
@@ -414,6 +416,14 @@ final class TripPlanner {
     func replanIfAvoidanceChanged() async -> PlanOutcome? {
         guard avoidanceLevel.rawValue != lastRoutedLevel, let destination else { return nil }
         return await plan(to: destination)
+    }
+
+    /// Stores `level` where the phone's slider keeps it, so both screens
+    /// show the same level, then plans again if it differs from the level
+    /// of the current route.
+    func setAvoidanceLevel(_ level: AvoidanceLevel) async -> PlanOutcome? {
+        defaults.set(level.rawValue, forKey: RoutePlanOptions.avoidanceLevelKey)
+        return await replanIfAvoidanceChanged()
     }
 
     // MARK: - Planning
@@ -809,6 +819,8 @@ final class SearchCompleter: NSObject, @preconcurrency MKLocalSearchCompleterDel
     var results: [MKLocalSearchCompletion] = []
     private(set) var isSearching = false
     private(set) var failed = false
+    /// The query fragment the latest results or failure answer.
+    private(set) var resultsQuery: String?
     @ObservationIgnored private let completer = MKLocalSearchCompleter()
 
     override init() {
@@ -837,12 +849,14 @@ final class SearchCompleter: NSObject, @preconcurrency MKLocalSearchCompleterDel
         isSearching = false
         failed = false
         results = Array(completer.results.prefix(TripPlanner.maxCompletions))
+        resultsQuery = completer.queryFragment
     }
 
     func completer(_ completer: MKLocalSearchCompleter, didFailWithError error: Error) {
         isSearching = false
         results = []
         failed = true
+        resultsQuery = completer.queryFragment
     }
 }
 

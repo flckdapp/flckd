@@ -1,0 +1,229 @@
+import CarPlay
+import CoreLocation
+import Foundation
+
+/// Text and rules for finding a destination and previewing a trip on the car,
+/// kept apart from the templates so they can be tested without a car.
+///
+/// Apple's guide: CarPlay text states a condition only. It never tells the
+/// driver to open Settings or pick up the phone, so the planner's typed
+/// errors get their own car wording here rather than the phone's sentences.
+enum CarPlayTripText {
+
+    // MARK: - Errors
+
+    /// Title variants for an alert about a planning failure, longest first.
+    static func errorTitles(_ error: TripPlanningError) -> [String] {
+        switch error {
+        case .regionsNotDownloaded(let regions):
+            let names = regions.map(\.name).joined(separator: " and ")
+            return ["Offline routing data for \(names) isn\u{2019}t downloaded",
+                    "Offline routing data isn\u{2019}t downloaded for this area",
+                    "No routing data here"]
+        case .noOfflineRegion:
+            return ["Offline routing data isn\u{2019}t downloaded for this area", "No routing data here"]
+        case .locationUnavailable:
+            return ["Your location isn\u{2019}t available yet", "No location"]
+        case .invalidDestination:
+            return ["This place has no usable location", "Place unusable"]
+        case .placeNotFound:
+            return ["That place couldn\u{2019}t be found", "Place not found"]
+        case .placeLookupFailed:
+            return ["That place couldn\u{2019}t be looked up", "Lookup failed"]
+        case .searchUnavailable:
+            return ["Search isn\u{2019}t available right now", "Search unavailable"]
+        case .noRoute:
+            return ["No route found"]
+        case .routingFailed:
+            return ["The route couldn\u{2019}t be planned", "Routing failed"]
+        }
+    }
+
+    /// Whether trying the same destination again could work from the car.
+    /// Missing road data, an unroutable trip or a bad place won't change by
+    /// asking again; a late location fix or a one-off engine failure might.
+    static func offersRetry(_ error: TripPlanningError) -> Bool {
+        switch error {
+        case .locationUnavailable, .routingFailed: return true
+        default: return false
+        }
+    }
+
+    /// Title variants when guidance couldn't start on the chosen route.
+    static func startFailureTitles(_ error: Error) -> [String] {
+        if case RoutingError.engineUnavailable = error {
+            return errorTitles(.noOfflineRegion)
+        }
+        return ["Guidance couldn\u{2019}t start on this route", "Guidance couldn\u{2019}t start"]
+    }
+
+    // MARK: - Route choices
+
+    /// What a route choice says in the trip preview.
+    struct ChoiceText: Equatable {
+        var summary: [String]
+        var additional: [String]
+        var selection: [String]
+    }
+
+    /// "No cameras", "1 camera", "3 cameras".
+    static func cameraCount(_ count: Int) -> String {
+        switch count {
+        case ...0: return "No cameras"
+        case 1: return "1 camera"
+        default: return "\(count) cameras"
+        }
+    }
+
+    /// A route choice's text, longest variant first. The time and camera
+    /// count lead, because before iOS 27 the panel shows no per-choice
+    /// estimates, and the cameras are why a driver picks one route over
+    /// another here.
+    ///
+    /// - Parameters:
+    ///   - cameras: cameras that can see the route, after the user's camera
+    ///     filter, as the phone's Cameras stat counts them.
+    ///   - corridorCameras: cameras the plan's corridor held. "Avoids N of
+    ///     M" is shown only with no filter, as on the phone, since the
+    ///     corridor count covers every type.
+    ///   - road: the road most of the route follows, if known.
+    static func choice(cameras: Int, corridorCameras: Int, filterIsAll: Bool, time: String, distance: String,
+                       road: String?, level: AvoidanceLevel) -> ChoiceText {
+        let count = cameraCount(cameras)
+        let avoided = filterIsAll && corridorCameras > 0
+            ? "Avoids \(max(0, corridorCameras - cameras)) of \(corridorCameras)" : nil
+        let via = road.map { "Via \($0)" }
+        let levelText = "\(level.label) avoidance"
+        let additional = unique([
+            [via, avoided, levelText].compactMap { $0 }.joined(separator: " \u{00B7} "),
+            [avoided, levelText].compactMap { $0 }.joined(separator: " \u{00B7} "),
+            levelText,
+        ])
+        return ChoiceText(
+            summary: ["\(time) \u{00B7} \(count) \u{00B7} \(distance)", "\(time) \u{00B7} \(count)", time],
+            additional: additional,
+            selection: ["\(count) \u{00B7} \(time)", count]
+        )
+    }
+
+    /// The street the longest stretch of the route follows.
+    static func mainRoad(_ maneuvers: [ValhallaManeuver]) -> String? {
+        maneuvers
+            .filter { !($0.streetNames.first ?? "").isEmpty }
+            .max { $0.length < $1.length }?
+            .streetNames.first
+    }
+
+    private static func unique(_ variants: [String]) -> [String] {
+        var seen = Set<String>()
+        return variants.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    // MARK: - Avoidance levels
+
+    /// The detail line under each level in the car's list.
+    static func levelDetail(_ level: AvoidanceLevel) -> String {
+        switch level {
+        case .low: return "Shortest detours"
+        case .balanced: return "Avoids most cameras"
+        case .high: return "Wider berth, longer detours"
+        case .max: return "Widest berth, longest detours"
+        }
+    }
+
+    // MARK: - Lists
+
+    /// Some cars keep reporting the unrestricted maximum while limiting lists
+    /// to 12 (CoMaps found a car reporting 24), so while lists are limited
+    /// the limit is at most 12.
+    static let limitedListCount = 12
+
+    static func listLimit(reported: Int, listsLimited: Bool) -> Int {
+        listsLimited ? min(reported, limitedListCount) : reported
+    }
+
+    /// The destination list's sections within `limit` items: search and the
+    /// categories always, then as many recents as fit.
+    static func destinationCounts(categories: Int, recents: Int, limit: Int) -> (categories: Int, recents: Int) {
+        let fixed = min(limit - 1, categories)
+        return (max(0, fixed), max(0, min(recents, limit - 1 - max(0, fixed))))
+    }
+}
+
+/// Which of the trip flow's states the car is in, from the planner's and
+/// guidance's state. Guidance wins, then planning, then a plan waiting to be
+/// started. A plan that guidance has been asked for is not previewed again,
+/// so the car goes back to browsing after a trip ends.
+enum CarPlayTripPhase: Equatable {
+    case browsing
+    case planning
+    case previewing
+    case starting
+    case navigating
+
+    static func of(isPlanning: Bool, hasPlan: Bool, startAttempted: Bool,
+                   isStarting: Bool, isActive: Bool, awaitingStart: Bool) -> CarPlayTripPhase {
+        if isActive { return .navigating }
+        if isStarting || awaitingStart { return .starting }
+        if isPlanning { return .planning }
+        if hasPlan && !startAttempted { return .previewing }
+        return .browsing
+    }
+}
+
+/// The map template's navigation bar outside guidance: the trip flow's
+/// buttons, combined with the scene's own (Done while panning; the debug
+/// Simulate button).
+enum CarPlayTripBar {
+
+    enum Button: Equatable {
+        case destination
+        case cancel
+        case routing
+        case avoidance
+        case starting
+
+        var title: String {
+            switch self {
+            case .destination: return "Destination"
+            case .cancel: return "Cancel"
+            case .routing: return "Routing\u{2026}"
+            case .avoidance: return "Avoidance"
+            case .starting: return "Starting\u{2026}"
+            }
+        }
+
+        /// Status buttons show what is happening and do nothing.
+        var isEnabled: Bool { self != .routing && self != .starting }
+    }
+
+    static func leading(_ phase: CarPlayTripPhase) -> [Button] {
+        switch phase {
+        case .browsing: return [.destination]
+        case .planning: return [.cancel]
+        case .previewing: return [.avoidance]
+        case .starting, .navigating: return []
+        }
+    }
+
+    static func trailing(_ phase: CarPlayTripPhase) -> [Button] {
+        switch phase {
+        case .planning: return [.routing]
+        case .previewing: return [.cancel]
+        case .starting: return [.starting]
+        case .browsing, .navigating: return []
+        }
+    }
+
+    /// The bar to show. During guidance the scene's bar alone. Otherwise the
+    /// trip's leading buttons come first, then the scene's, at most two a
+    /// side (`CPMapTemplate.h`); the scene's trailing buttons (Done while
+    /// panning) replace the trip's, since panning needs its way out.
+    static func merge<B>(trip: (leading: [B], trailing: [B]), scene: (leading: [B], trailing: [B]),
+                         navigating: Bool) -> (leading: [B], trailing: [B]) {
+        if navigating { return scene }
+        let leading = Array((trip.leading + scene.leading).prefix(2))
+        let trailing = scene.trailing.isEmpty ? Array(trip.trailing.prefix(2)) : scene.trailing
+        return (leading, trailing)
+    }
+}

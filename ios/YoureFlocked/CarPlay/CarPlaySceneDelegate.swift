@@ -14,7 +14,9 @@ import UIKit
 ///
 /// Guidance runs through `CarPlayGuidanceSession`; this class owns the bar
 /// and map buttons for each state and forwards the template's guidance
-/// callbacks. Not built yet: destination search and trip previews.
+/// callbacks. Destination entry and trip previews run through
+/// `CarPlayTripFlow`; this class forwards the template's trip callbacks and
+/// merges the flow's bar buttons with its own.
 @MainActor
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPMapTemplateDelegate {
 
@@ -29,6 +31,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var isDragging = false
     private var guidance: CarPlayGuidanceSession?
     private var cameraAlerts: CarPlayCameraAlerts?
+    private var tripFlow: CarPlayTripFlow?
     /// Detailed or overview, while guidance runs.
     private var framing = NavigationMapFraming.detailed
     #if DEBUG
@@ -36,6 +39,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     #endif
 
     private var isNavigating: Bool { guidance?.isNavigating ?? false }
+    /// Guidance's map buttons and framing apply to a previewed route too.
+    private var showsRoute: Bool { isNavigating || (tripFlow?.showsRoute ?? false) }
 
     // MARK: - Scene
 
@@ -52,7 +57,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // A CarPlay-only launch never builds the phone's window, which used
         // to do this: cached cameras, location request, Live Activity.
         Task { await AppServices.shared.startLaunchWork() }
-        let map = CarPlayMapViewController(feed: CarPlayMapFeed(services: AppServices.shared))
+        let previewRoute = CarPlayPreviewRoute()
+        let map = CarPlayMapViewController(feed: CarPlayMapFeed(services: AppServices.shared, preview: previewRoute))
         map.apply(contentStyle: templateApplicationScene.contentStyle)
         map.map.orientation = NavigationMapOrientation.stored()
         map.map.onFollowingChange = { [weak self] _ in self?.refreshButtons() }
@@ -81,6 +87,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         guidance.onNavigatingChange = { [weak self] navigating in self?.navigatingChanged(navigating) }
         guidance.onVoiceChange = { [weak self] in self?.refreshNavigationBar() }
         self.guidance = guidance
+        let tripFlow = CarPlayTripFlow(
+            planner: AppServices.shared.tripPlanner,
+            session: AppServices.shared.navigationController,
+            mapTemplate: template,
+            interfaceController: interfaceController,
+            previewRoute: previewRoute,
+            location: { AppServices.shared.locationManager.currentLocation }
+        )
+        tripFlow.onChange = { [weak self] in self?.tripChanged() }
+        self.tripFlow = tripFlow
         refreshButtons()
         refreshNavigationBar()
 
@@ -97,6 +113,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let cameraAlerts = CarPlayCameraAlerts(services: AppServices.shared, mapTemplate: template)
         self.cameraAlerts = cameraAlerts
         cameraAlerts.start()
+        tripFlow.start()
         #if DEBUG
         installButtonScriptTrigger()
         #endif
@@ -119,6 +136,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         guidance = nil
         cameraAlerts?.stop()
         cameraAlerts = nil
+        tripFlow?.onChange = nil
+        tripFlow?.stop()
+        tripFlow = nil
         #if DEBUG
         simulateMenu?.stop()
         simulateMenu = nil
@@ -185,6 +205,32 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
         refreshButtons()
         refreshNavigationBar()
+    }
+
+    // MARK: - Trip Preview
+
+    /// A trip preview shows its route in the overview, north-up and framing
+    /// the whole route, with guidance's detailed/overview button; back to
+    /// browsing returns to the detailed view.
+    private func tripChanged() {
+        if !isNavigating, let map = mapViewController?.map {
+            let wanted: NavigationMapFraming = showsRoute ? .overview : .detailed
+            if framing != wanted || map.framing != wanted {
+                framing = wanted
+                map.framing = wanted
+                if wanted == .overview { map.recenter() }
+            }
+        }
+        refreshButtons()
+        refreshNavigationBar()
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, selectedPreviewFor trip: CPTrip, using routeChoice: CPRouteChoice) {
+        tripFlow?.selectedPreview(for: trip, using: routeChoice)
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, startedTrip trip: CPTrip, using routeChoice: CPRouteChoice) {
+        tripFlow?.startedTrip(trip, using: routeChoice)
     }
 
     func mapTemplateShouldProvideNavigationMetadata(_ mapTemplate: CPMapTemplate) -> Bool {
@@ -266,7 +312,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         for kind in CarPlayMapButton.allCases {
             buttons[kind]?.image = kind.image(orientation: map.orientation, framing: framing)
         }
-        mapTemplate.mapButtons = CarPlayMapButton.visible(following: map.isFollowing, panning: isPanning, navigating: isNavigating)
+        mapTemplate.mapButtons = CarPlayMapButton.visible(following: map.isFollowing, panning: isPanning, navigating: showsRoute)
             .compactMap { buttons[$0] }
     }
 
@@ -282,10 +328,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func refreshNavigationBar() {
         guard let mapTemplate else { return }
         mapTemplate.automaticallyHidesNavigationBar = CarPlayNavigationBar.automaticallyHides(panning: isPanning, dragging: isDragging)
-        mapTemplate.leadingNavigationBarButtons = CarPlayNavigationBar.leadingButtons(panning: isPanning, navigating: isNavigating)
-            .map(barButton)
-        mapTemplate.trailingNavigationBarButtons = CarPlayNavigationBar.trailingButtons(panning: isPanning, navigating: isNavigating)
-            .map(barButton)
+        let scene = (leading: CarPlayNavigationBar.leadingButtons(panning: isPanning, navigating: isNavigating).map(barButton),
+                     trailing: CarPlayNavigationBar.trailingButtons(panning: isPanning, navigating: isNavigating).map(barButton))
+        let bar = CarPlayTripBar.merge(trip: tripFlow?.barButtons() ?? ([], []), scene: scene, navigating: isNavigating)
+        mapTemplate.leadingNavigationBarButtons = bar.leading
+        mapTemplate.trailingNavigationBarButtons = bar.trailing
     }
 
     private func barButton(_ kind: CarPlayNavigationBar.Button) -> CPBarButton {

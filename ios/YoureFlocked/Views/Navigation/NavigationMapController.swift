@@ -562,6 +562,9 @@ import UIKit
                 map.addOverlay(casing)
                 map.addOverlay(MKPolyline(coordinates: geometry, count: geometry.count))
             }
+            // A new route in the overview (CarPlay's trip preview switching
+            // route choices) is framed now, not at the next fix.
+            refreshOverview()
         }
         if !sameGeometry(renderRoute, snapshot.motionGeometry) { renderRoute = snapshot.motionGeometry }
         if let coordinate = snapshot.destinationCoordinate {

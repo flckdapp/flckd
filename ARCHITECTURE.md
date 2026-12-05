@@ -79,6 +79,9 @@ ios/
       CarPlayMapViewController.swift  the car window's root: the driving map, its insets, the car's light or dark
       CarPlayMapFeed.swift            map snapshots from the shared session, or the latest fix, by observation
       CarPlayMapControls.swift        pure button, pan, content-style and inset rules
+      CarPlayTripFlow.swift           destination, trip preview and Go on the car, following TripPlanner
+      CarPlayDestinations.swift       the Destination list: search, nearby categories, recents
+      CarPlayTripText.swift           pure car wording, trip phases, bar and list-limit rules
       CarPlayLaunchLog.swift          debug only: launch and scene order, for checking how CarPlay starts the app
     Models/
       SurveillanceCamera.swift      core model, parses OSM tags
@@ -113,6 +116,8 @@ ios/
       AppServices.swift             the app's services, built once per process and shared by every scene
       ProximityMonitor.swift        runs proximity detection on every location fix, with or without a view
       TripPlanner.swift             destination search, recents and route planning, with or without a view
+      RouteChoices.swift            which candidate routes are distinct and worth offering side by side
+      PlaceCategory.swift           nearby searches (gas, food, coffee, parking, chargers) as MapKit requests
       OverpassService.swift         fallback camera lookups by grid cell, with retry
       DeFlockCDNService.swift       bulk ALPR tiles from DeFlock's CDN
       LocationManager.swift         location handling and distance checks
@@ -378,6 +383,35 @@ steps: exclude everything it can, loosen the exclusion set when Valhalla
 reports no path, and report how many cameras were avoided rather than
 implying all of them were. The user picks one of four avoidance levels that
 trade how many cameras are fenced against how large each fence is.
+
+**Route choices.** Every rung of that ladder adds its routes to one pool,
+and most are the same road found again. A preview plan also keeps up to six
+runners-up on `RoutePlan.alternatives`: the pool best first (fewest cameras,
+then fastest), dropping any route that shares 90% of its length with one
+already kept both ways (`RouteChoices.distinct`, comparing 25 m grid cells
+sampled every 12.5 m, so a frontage road or a one-block jog counts as the
+same route). Reroutes ask for none. `TripPlanner.routeChoices` turns these
+into at most three choices for CarPlay's trip preview: the planner's pick
+first, unchanged, so the phone and the car agree on the default; any
+alternative that leaves the boxes the plan fetched cameras for gets a fetch
+along its own route, as the plan's detour recheck does; then every route is
+counted by the Cameras stat's rule, and an alternative is offered only if,
+against each route already offered, it has fewer cameras or saves at least
+a minute (`RouteChoices.select`, fastest considered first). A route that is
+slower and no better for cameras is no choice at all. Choosing one
+(`choose`, or `startGuidance(with:)`) makes it the planner's plan, so the
+phone shows it and guidance re-issues its own request. Choices carry the
+planner's request token, so a choice from an older plan can't be started.
+Guidance reroutes still take the fewest-cameras route at the stored level,
+whichever choice the trip began on.
+
+**Nearby categories.** Gas, Food, Coffee, Parking and EV Charging are a
+`MKLocalSearch` for the category's name around the latest fix, limited to
+its MapKit point-of-interest categories and to the region, sorted by
+distance on the phone (`TripPlanner.searchNearby`). The phone's search
+sheet shows them above recents; CarPlay's Destination list shows them too.
+`MKLocalPointsOfInterestRequest` would send no text but searches at most
+2 km (`maxRadius`), too little for fuel outside a town.
 
 Engine configuration, storage rules, and threading are in
 [docs/on-device-routing.md](docs/on-device-routing.md).
@@ -904,8 +938,9 @@ The app is a CarPlay navigation app (entitlement
 shows the driving map: the same route, puck, cameras and following camera as
 the phone while guidance runs, and the car's position and the nearby cameras
 when it doesn't. While guidance runs the car also has the turn card, lanes, trip
-estimates, the voice button and End. Guidance is started on the phone for
-now; destination entry on the car is still to come.
+estimates, the voice button and End. A destination can be picked, its route
+choices previewed, the avoidance level changed and guidance started from the
+car alone, with the phone's window never opened.
 
 **Scenes.** Info.plist declares a static scene manifest with two roles. The
 phone's `UIWindowSceneSessionRoleApplication` entry names no delegate, so
@@ -1157,6 +1192,53 @@ location access is denied or restricted the car says "Location is off" once,
 over a map with nothing else up. None of the car's text asks the driver to
 use the phone or open Settings (Apple's guideline 2).
 
+**Destination and trip preview.** `CarPlayTripFlow` is a view of
+`TripPlanner` and `NavigationSessionController`, followed by observation
+like the map feed, so whichever screen asks, the car shows the same trip:
+planning started on the phone shows Routing… on the car and its plan
+becomes the car's trip preview. A plan guidance has been asked for is not
+offered again, so the car goes back to browsing after the trip. The
+pure `CarPlayTripPhase` decides the state; the bar for each is:
+
+- Browsing: a Destination (magnifying glass) button, leading. It pushes
+  the Destination list (`CarPlayDestinations`): Search, the nearby
+  categories, then recents, cut to `CPListTemplate.maximumItemCount` and to
+  12 while the car limits lists (CoMaps found a car that reports 24 while
+  limiting). Search is disabled while the car limits the keyboard, and the
+  list rebuilds when `CPSessionConfiguration` reports a change. Search is
+  `CPSearchTemplate` over the planner's completer: each request's handler
+  waits until `TripPlanner.completionsQuery` says the results answer that
+  text, or four seconds, and a newer request answers the older one, so
+  every handler is called once. A category pushes its list at once with a
+  spinner and fills it only if it is still on the stack. Depth is at most
+  three of Apple's five.
+- Picking a place pops to the map and plans; the bar is Cancel (which
+  resets the planner) and a disabled Routing… status, as OsmAnd shows
+  route calculation.
+- Previewing: `showTripPreviews` with one trip of up to three
+  `CPRouteChoice`s from `TripPlanner.routeChoices`, Go, More Routes and
+  Overview. Each choice leads with time and camera count ("25 min · 2
+  cameras · 12 mi"), then the main road, "Avoids N of M" and the level;
+  from iOS 27 it also carries its own travel estimates with a camera
+  `CPRouteDetail`. Camera counts follow the user's camera filter as the
+  phone's Cameras stat does. The selected choice is drawn by the map feed
+  as map content (`CarPlayPreviewRoute`), north-up in the guidance overview
+  framing the route; `selectedPreviewFor` redraws. The bar is Avoidance
+  (leading), which lists the four levels with the current one ticked and
+  stores the choice where the phone's slider does, replanning if it
+  changed, and Cancel (trailing).
+- Go (`startedTrip`) hides the preview and calls `startGuidance(with:)`,
+  the phone's path, so `NavigationSessionController` runs and
+  `CarPlayGuidanceSession` starts the car's navigation session once the
+  route is ready. Until then the bar shows a disabled Starting….
+- Failures are alerts stating the condition ("No route found", "Offline
+  routing data isn't downloaded for this area"), never the phone's
+  sentences, with Try Again only where asking again can help (no location
+  yet, a one-off engine failure) (`CarPlayTripText`). They are modal
+  `CPAlertTemplate`s presented over the templates, not navigation alerts, so
+  they never dismiss or hold back a camera warning; one replaces only an
+  earlier trip alert, and is skipped if anything else is presented.
+
 **Lifecycle with two scenes.** With a scene-based app, `UIApplication`'s
 active and background notifications describe the app as a whole, and
 `applicationState` reports its most active scene. While the car's scene is
@@ -1195,8 +1277,7 @@ What follows from that:
   reconnecting, `CarPlayGuidanceMachine` sees guidance running and an idle
   car and begins the car's session again, as for any connect mid-trip.
 
-**Not built yet.** Destination search, recents and trip previews in the
-car; the Dashboard and instrument cluster scenes.
+**Not built yet.** The Dashboard and instrument cluster scenes.
 
 Debug builds log the launch order under unified logging category `launch`
 (`CarPlayLaunchLog`): `App.init`, `AppServices`, `didFinishLaunching`, every

@@ -1,0 +1,449 @@
+import CarPlay
+import CoreLocation
+import MapKit
+import Observation
+import os
+
+/// The route a trip preview draws on the car's map: the selected route
+/// choice, its destination and the cameras the choices were planned
+/// against. `CarPlayMapFeed` reads it into the idle snapshot, so the map
+/// draws it the way it draws a guidance route, as map content rather than
+/// an overlay (Apple: the base view draws only the map).
+@Observable @MainActor
+final class CarPlayPreviewRoute {
+
+    struct Drawing {
+        var coordinates: [CLLocationCoordinate2D]
+        var destination: CLLocationCoordinate2D?
+        var destinationName: String
+        var cameras: [SurveillanceCamera]
+    }
+
+    private(set) var drawing: Drawing?
+
+    func show(_ drawing: Drawing?) {
+        self.drawing = drawing
+    }
+
+    /// Adds the route to a snapshot with no guidance: its line, its
+    /// destination pin and its cameras, alongside any cameras already there.
+    func apply(to snapshot: inout NavigationSnapshot) {
+        guard let drawing, drawing.coordinates.count > 1 else { return }
+        snapshot.remainingGeometry = drawing.coordinates
+        snapshot.destinationCoordinate = drawing.destination
+        snapshot.destinationName = drawing.destinationName
+        let shown = Set(snapshot.cameras.map(\.id))
+        snapshot.cameras += drawing.cameras.filter { !shown.contains($0.id) }
+    }
+}
+
+/// Destination entry, trip previews and the hand-off to guidance on the car.
+///
+/// A view of `TripPlanner` and `NavigationSessionController`, followed with
+/// `withObservationTracking` like `CarPlayMapFeed`, so the car shows the same
+/// trip whichever screen asked for it: planning started on the phone shows
+/// "Routing…" here, and its plan becomes a trip preview here too. The car
+/// never starts a second trip: Go goes through `TripPlanner.startGuidance`,
+/// which refuses while a plan runs or guidance is starting or running.
+///
+/// - Browsing: a Destination button (`CarPlayDestinations`).
+/// - Planning: Cancel, and a Routing… status.
+/// - Previewing: up to three route choices (`TripPlanner.routeChoices`) in
+///   CarPlay's trip preview, each with time, distance and cameras; the
+///   selected one drawn on the map; Avoidance and Cancel in the bar.
+/// - Go: `startedTrip` hides the preview and starts guidance on that choice;
+///   `CarPlayGuidanceSession` takes over once guidance is active.
+/// - Failures: an alert with the condition only, never phone instructions.
+@MainActor
+final class CarPlayTripFlow {
+
+    private static let log = Logger(subsystem: "io.vws.app.flckd", category: "carplay")
+
+    private let planner: TripPlanner
+    private let session: NavigationSessionController
+    private let mapTemplate: CPMapTemplate
+    private weak var interfaceController: CPInterfaceController?
+    private let previewRoute: CarPlayPreviewRoute
+    private let location: @MainActor () -> CLLocation?
+    private var destinations: CarPlayDestinations?
+
+    /// Called after the phase changes, so the scene can update its bar, map
+    /// buttons and framing.
+    var onChange: (() -> Void)?
+
+    private(set) var phase = CarPlayTripPhase.browsing
+    /// True from Go until the controller reports starting, active or failed.
+    private var awaitingStart = false
+    private var running = false
+    private var observationGeneration = 0
+    private var lastError: TripPlanningError?
+    private var choicesGeneration = 0
+    private var shownTrip: CPTrip?
+    private var alert: CPAlertTemplate?
+    /// Whether `alert` reports `TripPlanner.error`, so it goes when that
+    /// error is cleared, from either screen.
+    private var alertShowsPlanningError = false
+
+    /// Whether the map shows a trip's route: previewing it, or starting
+    /// guidance on it.
+    var showsRoute: Bool { previewRoute.drawing != nil && (phase == .previewing || phase == .starting) }
+
+    init(planner: TripPlanner, session: NavigationSessionController, mapTemplate: CPMapTemplate,
+         interfaceController: CPInterfaceController, previewRoute: CarPlayPreviewRoute,
+         location: @escaping @MainActor () -> CLLocation?) {
+        self.planner = planner
+        self.session = session
+        self.mapTemplate = mapTemplate
+        self.interfaceController = interfaceController
+        self.previewRoute = previewRoute
+        self.location = location
+    }
+
+    // MARK: - Lifecycle
+
+    /// Starts following the planner. A plan already waiting (made on the
+    /// phone) is previewed now.
+    func start() {
+        guard !running, let interfaceController else { return }
+        running = true
+        // An error the phone is already showing isn't news to the car.
+        lastError = planner.error
+        destinations = CarPlayDestinations(planner: planner, interfaceController: interfaceController) { [weak self] request in
+            self?.plan(request)
+        }
+        refresh()
+    }
+
+    /// Stops following, leaving the planner and any trip as they are.
+    func stop() {
+        running = false
+        observationGeneration += 1
+        choicesGeneration += 1
+        destinations?.stop()
+        destinations = nil
+        if shownTrip != nil { mapTemplate.hideTripPreviews() }
+        shownTrip = nil
+        alert = nil
+        alertShowsPlanningError = false
+        previewRoute.show(nil)
+    }
+
+    /// Pops back to the map and runs a planner request picked in a list.
+    /// `Task.immediate` applies the planner's busy state in this turn, so
+    /// the map shows Routing… as the list goes.
+    private func plan(_ request: @escaping @MainActor () async -> TripPlanner.PlanOutcome) {
+        interfaceController?.popToRootTemplate(animated: true) { _, _ in }
+        Task.immediate { _ = await request() }
+    }
+
+    // MARK: - Observation
+
+    private struct Inputs {
+        var isPlanning: Bool
+        var hasPlan: Bool
+        var startAttempted: Bool
+        var error: TripPlanningError?
+        var isStarting: Bool
+        var isActive: Bool
+        var startError: Error?
+    }
+
+    private func refresh() {
+        guard running else { return }
+        observationGeneration += 1
+        let current = observationGeneration
+        let inputs = withObservationTracking {
+            Inputs(isPlanning: planner.isPlanning, hasPlan: planner.plan != nil, startAttempted: planner.startAttempted,
+                   error: planner.error, isStarting: session.isStarting, isActive: session.isActive,
+                   startError: session.startError)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.observationGeneration == current else { return }
+                self.refresh()
+            }
+        }
+        apply(inputs)
+    }
+
+    private func apply(_ inputs: Inputs) {
+        if awaitingStart {
+            if inputs.isStarting || inputs.isActive || !inputs.startAttempted {
+                awaitingStart = false
+            } else if let error = inputs.startError {
+                awaitingStart = false
+                Self.log.error("carplay guidance start failed")
+                presentAlert(CarPlayTripText.startFailureTitles(error), retry: true, planningError: false)
+            }
+        }
+        let next = CarPlayTripPhase.of(isPlanning: inputs.isPlanning, hasPlan: inputs.hasPlan,
+                                       startAttempted: inputs.startAttempted, isStarting: inputs.isStarting,
+                                       isActive: inputs.isActive, awaitingStart: awaitingStart)
+        if inputs.error != lastError {
+            lastError = inputs.error
+            if let error = inputs.error, next != .navigating {
+                presentAlert(CarPlayTripText.errorTitles(error), retry: CarPlayTripText.offersRetry(error), planningError: true)
+            } else if inputs.error == nil, alertShowsPlanningError {
+                dismissAlert()
+            }
+        }
+        guard next != phase else { return }
+        let previous = phase
+        phase = next
+        transition(from: previous, to: next)
+        onChange?()
+    }
+
+    private func transition(from previous: CarPlayTripPhase, to next: CarPlayTripPhase) {
+        if previous == .previewing {
+            choicesGeneration += 1
+            hidePreviews()
+        }
+        switch next {
+        case .previewing:
+            loadChoices()
+        case .starting:
+            // The chosen route stays drawn until guidance draws its own.
+            hidePreviews()
+        case .browsing, .planning, .navigating:
+            hidePreviews()
+            previewRoute.show(nil)
+        }
+    }
+
+    // MARK: - Trip preview
+
+    private func loadChoices() {
+        choicesGeneration += 1
+        let generation = choicesGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            let outcome = await self.planner.routeChoices()
+            guard self.running, self.choicesGeneration == generation, self.phase == .previewing else { return }
+            if case .choices(let choices) = outcome, !choices.isEmpty {
+                self.showPreviews(choices)
+            }
+        }
+    }
+
+    private func showPreviews(_ choices: [RouteChoice]) {
+        guard let destination = planner.destination else { return }
+        let units = DistanceUnits.selected()
+        let format = NavigationFormat(useMetric: units == .metric)
+        let filter = CameraTypeFilter.fromDefaults()
+        let level = planner.avoidanceLevel
+        let routeChoices: [CPRouteChoice] = choices.map { choice in
+            let cameras = choice.exposedCameras.filter(filter.allows).count
+            let text = CarPlayTripText.choice(
+                cameras: cameras, corridorCameras: choice.corridorCameraCount, filterIsAll: filter == .all,
+                time: format.duration(choice.timeSeconds), distance: format.distance(choice.distanceMeters),
+                road: CarPlayTripText.mainRoad(choice.plan.route.maneuvers), level: level)
+            let routeChoice: CPRouteChoice
+            if #available(iOS 27.0, *) {
+                routeChoice = CPRouteChoice(summaryVariants: text.summary, additionalInformationVariants: text.additional,
+                                            selectionSummaryVariants: text.selection,
+                                            travelEstimates: estimates(for: choice, cameras: cameras, units: units))
+            } else {
+                routeChoice = CPRouteChoice(summaryVariants: text.summary, additionalInformationVariants: text.additional,
+                                            selectionSummaryVariants: text.selection)
+            }
+            routeChoice.userInfo = choice
+            return routeChoice
+        }
+        let name = destination.name ?? "Destination"
+        let end = destination.location.coordinate
+        let start = location()?.coordinate ?? choices[0].plan.route.coordinates.first ?? end
+        let trip = Self.makeTrip(origin: start, destination: end, name: name, choices: routeChoices)
+        shownTrip = trip
+        let text = CPTripPreviewTextConfiguration(startButtonTitle: "Go", additionalRoutesButtonTitle: "More Routes",
+                                                  overviewButtonTitle: "Overview")
+        mapTemplate.showTripPreviews([trip], textConfiguration: text)
+        select(choices[0], on: trip)
+    }
+
+    /// Draws `choice` and shows its estimates for the trip.
+    private func select(_ choice: RouteChoice, on trip: CPTrip) {
+        let filter = CameraTypeFilter.fromDefaults()
+        previewRoute.show(.init(coordinates: choice.plan.route.coordinates,
+                                destination: planner.destination?.location.coordinate,
+                                destinationName: planner.destination?.name ?? "Destination",
+                                cameras: choice.cameras.filter(filter.allows)))
+        let units = DistanceUnits.selected()
+        mapTemplate.updateEstimates(estimates(for: choice, cameras: choice.exposedCameras.filter(filter.allows).count, units: units),
+                                    for: trip)
+        onChange?()
+    }
+
+    private func estimates(for choice: RouteChoice, cameras: Int, units: DistanceUnits) -> CPTravelEstimates {
+        let exact = Measurement(value: CarPlayGuidance.clean(choice.distanceMeters), unit: UnitLength.meters)
+        let shown = CarPlayGuidance.displayDistance(choice.distanceMeters, units: units)
+        let seconds = CarPlayGuidance.tripSeconds(choice.timeSeconds)
+        if #available(iOS 27.0, *) {
+            return CPTravelEstimates(distanceRemaining: exact.converted(to: shown.unit), distanceRemainingToDisplay: shown,
+                                     timeRemaining: seconds,
+                                     routeDetails: [CPRouteDetail(symbolName: "video.fill", value: CarPlayTripText.cameraCount(cameras))])
+        }
+        return CPTravelEstimates(distanceRemaining: exact.converted(to: shown.unit), distanceRemainingToDisplay: shown,
+                                 timeRemaining: seconds)
+    }
+
+    private func hidePreviews() {
+        guard shownTrip != nil else { return }
+        mapTemplate.hideTripPreviews()
+        shownTrip = nil
+    }
+
+    /// The same initialisers by OS version as `CarPlayGuidanceSession`'s
+    /// trip: waypoints from iOS 26.4, with `nameVariants` only from 27.0, and
+    /// map items before 26.4.
+    private static func makeTrip(origin: CLLocationCoordinate2D, destination: CLLocationCoordinate2D,
+                                 name: String, choices: [CPRouteChoice]) -> CPTrip {
+        if #available(iOS 26.4, *) {
+            return CPTrip(originWaypoint: waypoint(origin, name: nil), destinationWaypoint: waypoint(destination, name: name),
+                          routeChoices: choices)
+        }
+        let start = MKMapItem(location: CLLocation(latitude: origin.latitude, longitude: origin.longitude), address: nil)
+        let finish = MKMapItem(location: CLLocation(latitude: destination.latitude, longitude: destination.longitude), address: nil)
+        finish.name = name
+        let trip = CPTrip(origin: start, destination: finish, routeChoices: choices)
+        trip.destinationNameVariants = [name]
+        return trip
+    }
+
+    @available(iOS 26.4, *)
+    private static func waypoint(_ coordinate: CLLocationCoordinate2D, name: String?) -> CPNavigationWaypoint {
+        let center = CPLocationCoordinate3D(latitude: coordinate.latitude, longitude: coordinate.longitude,
+                                            altitude: CLLocationDistanceMax)
+        if #available(iOS 27.0, *) {
+            return CPNavigationWaypoint(centerPoint: center, locationThreshold: nil, nameVariants: name.map { [$0] } ?? [],
+                                        addressVariants: [], entryPoints: [], timeZone: nil)
+        }
+        return CPNavigationWaypoint(centerPoint: center, locationThreshold: nil, name: name, address: nil,
+                                    entryPoints: [], timeZone: nil)
+    }
+
+    // MARK: - Map template callbacks
+
+    /// The driver moved to another route choice: draw it.
+    func selectedPreview(for trip: CPTrip, using routeChoice: CPRouteChoice) {
+        guard trip === shownTrip, let choice = routeChoice.userInfo as? RouteChoice else { return }
+        select(choice, on: trip)
+    }
+
+    /// Go. Apple's guide: hide the preview, then start guidance; guidance
+    /// itself starts the navigation session once the route is ready
+    /// (`CarPlayGuidanceSession`).
+    func startedTrip(_ trip: CPTrip, using routeChoice: CPRouteChoice) {
+        guard trip === shownTrip, let choice = routeChoice.userInfo as? RouteChoice else { return }
+        hidePreviews()
+        awaitingStart = true
+        if !planner.startGuidance(with: choice) {
+            // The plan changed or guidance is already running elsewhere;
+            // whatever the planner now holds is shown instead.
+            awaitingStart = false
+        }
+        refresh()
+    }
+
+    // MARK: - Navigation bar
+
+    /// The trip's bar buttons for the current phase.
+    func barButtons() -> (leading: [CPBarButton], trailing: [CPBarButton]) {
+        (CarPlayTripBar.leading(phase).map(barButton), CarPlayTripBar.trailing(phase).map(barButton))
+    }
+
+    private func barButton(_ kind: CarPlayTripBar.Button) -> CPBarButton {
+        let button: CPBarButton
+        if kind == .destination, let image = UIImage(systemName: "magnifyingglass",
+                                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)) {
+            button = CPBarButton(image: image.withRenderingMode(.alwaysTemplate)) { [weak self] _ in self?.pressed(kind) }
+        } else {
+            button = CPBarButton(title: kind.title) { [weak self] _ in self?.pressed(kind) }
+        }
+        button.isEnabled = kind.isEnabled
+        return button
+    }
+
+    private func pressed(_ kind: CarPlayTripBar.Button) {
+        switch kind {
+        case .destination: destinations?.show()
+        case .cancel: planner.reset()
+        case .avoidance: showAvoidanceLevels()
+        case .routing, .starting: break
+        }
+    }
+
+    // MARK: - Avoidance
+
+    /// The four levels, the current one ticked. The level is the phone's
+    /// stored setting, so both screens agree; picking another plans again
+    /// (`TripPlanner.setAvoidanceLevel`).
+    private func showAvoidanceLevels() {
+        guard let interfaceController else { return }
+        let current = planner.avoidanceLevel
+        let check = UIImage(systemName: "checkmark")?.withRenderingMode(.alwaysTemplate)
+        let items: [CPListItem] = AvoidanceLevel.allCases.map { level in
+            let item = CPListItem(text: level.label, detailText: CarPlayTripText.levelDetail(level), image: nil,
+                                  accessoryImage: level == current ? check : nil, accessoryType: .none)
+            item.handler = { [weak self] _, completion in
+                completion()
+                guard let self else { return }
+                let planner = self.planner
+                self.interfaceController?.popToRootTemplate(animated: true) { _, _ in }
+                Task.immediate { _ = await planner.setAvoidanceLevel(level) }
+            }
+            return item
+        }
+        let list = CPListTemplate(title: "Camera Avoidance", sections: [CPListSection(items: items)])
+        interfaceController.pushTemplate(list, animated: true) { _, _ in }
+    }
+
+    // MARK: - Alerts
+
+    /// An alert stating the condition, with Try Again where asking again
+    /// could work. One at a time; a newer one replaces it.
+    private func presentAlert(_ titles: [String], retry: Bool, planningError: Bool) {
+        guard let interfaceController else { return }
+        var actions: [CPAlertAction] = []
+        if retry {
+            actions.append(CPAlertAction(title: "Try Again", style: .default) { [weak self] _ in
+                guard let self else { return }
+                self.dismissAlert()
+                let planner = self.planner
+                Task.immediate { _ = await planner.retry() }
+            })
+        }
+        actions.append(CPAlertAction(title: "OK", style: .cancel) { [weak self] _ in
+            self?.dismissAlert()
+            self?.planner.dismissError()
+        })
+        let alert = CPAlertTemplate(titleVariants: titles, actions: Array(actions.prefix(Int(CPAlertTemplate.maximumActionCount))))
+        let present = { [weak self] in
+            guard let self else { return }
+            self.alert = alert
+            self.alertShowsPlanningError = planningError
+            interfaceController.presentTemplate(alert, animated: true) { success, _ in
+                if !success { Self.log.error("carplay alert not shown") }
+            }
+        }
+        // Only this flow's own alert is replaced; anything else presented on
+        // the car is left alone, and this alert is skipped.
+        if let presented = interfaceController.presentedTemplate {
+            guard presented === self.alert else {
+                Self.log.info("carplay alert skipped: another template is presented")
+                return
+            }
+            interfaceController.dismissTemplate(animated: false) { _, _ in present() }
+        } else {
+            present()
+        }
+    }
+
+    private func dismissAlert() {
+        guard let alert, let interfaceController else { return }
+        self.alert = nil
+        alertShowsPlanningError = false
+        if interfaceController.presentedTemplate === alert {
+            interfaceController.dismissTemplate(animated: true) { _, _ in }
+        }
+    }
+}

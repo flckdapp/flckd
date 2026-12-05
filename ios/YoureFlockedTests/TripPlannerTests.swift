@@ -790,4 +790,31 @@ final class TripPlannerTests: XCTestCase {
         XCTAssertEqual(h.planner.recents.map(\.name), ["Fuel"])
         XCTAssertNotNil(h.planner.result)
     }
+
+    // MARK: - Avoidance from the car
+
+    @MainActor func testSettingTheAvoidanceLevelStoresItForThePhoneAndReplans() async {
+        let h = Harness(defaults: defaults)
+        _ = await h.planner.selectRecent(Self.recent("Planned", Self.end))
+        XCTAssertEqual(h.routes.inputs.map(\.level), [.balanced])
+
+        let same = await h.planner.setAvoidanceLevel(.balanced)
+        XCTAssertNil(same, "the route already uses that level")
+        XCTAssertEqual(h.routes.inputs.count, 1)
+
+        let changed = await h.planner.setAvoidanceLevel(.high)
+        XCTAssertEqual(changed, .planned)
+        XCTAssertEqual(h.routes.inputs.map(\.level), [.balanced, .high])
+        XCTAssertEqual(defaults.object(forKey: RoutePlanOptions.avoidanceLevelKey) as? Int, AvoidanceLevel.high.rawValue,
+                       "stored where the phone's slider reads it")
+        XCTAssertEqual(RoutePlanOptions.storedAvoidanceLevel(defaults), .high, "guidance reroutes at the same level")
+    }
+
+    @MainActor func testSettingTheAvoidanceLevelWithNoDestinationOnlyStoresIt() async {
+        let h = Harness(defaults: defaults)
+        let outcome = await h.planner.setAvoidanceLevel(.low)
+        XCTAssertNil(outcome)
+        XCTAssertTrue(h.routes.inputs.isEmpty)
+        XCTAssertEqual(h.planner.avoidanceLevel, .low)
+    }
 }

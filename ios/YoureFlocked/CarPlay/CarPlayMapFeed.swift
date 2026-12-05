@@ -17,7 +17,8 @@ import Observation
 /// While guidance runs, the snapshot is `NavigationSnapshot(session:…)` with
 /// the route planner's cameras, as on the phone. Otherwise it is the idle
 /// snapshot: the latest fix from the location manager and the nearby
-/// cameras the phone's map shows (`CarPlayIdleCameras`).
+/// cameras the phone's map shows (`CarPlayIdleCameras`), plus the route of a
+/// trip preview while one is shown (`CarPlayPreviewRoute`).
 @MainActor
 final class CarPlayMapFeed {
 
@@ -28,6 +29,8 @@ final class CarPlayMapFeed {
     private let stopIdleCameras: @MainActor () -> Void
     private let voiceEnabled: @MainActor () -> Bool
     private let rerouteNoticeSeconds: Double
+    /// A trip preview's route, drawn while no guidance runs.
+    private let preview: CarPlayPreviewRoute?
 
     private var apply: ((NavigationSnapshot) -> Void)?
     /// Each rebuild bumps this. A registration from an earlier rebuild, such
@@ -55,7 +58,8 @@ final class CarPlayMapFeed {
         voiceEnabled: @escaping @MainActor () -> Bool,
         idleCameras: @escaping @MainActor (CLLocation?) -> [SurveillanceCamera] = { _ in [] },
         stopIdleCameras: @escaping @MainActor () -> Void = {},
-        rerouteNoticeSeconds: Double = NavigationView.rerouteToastSeconds
+        rerouteNoticeSeconds: Double = NavigationView.rerouteToastSeconds,
+        preview: CarPlayPreviewRoute? = nil
     ) {
         self.session = session
         self.location = location
@@ -64,13 +68,14 @@ final class CarPlayMapFeed {
         self.stopIdleCameras = stopIdleCameras
         self.voiceEnabled = voiceEnabled
         self.rerouteNoticeSeconds = rerouteNoticeSeconds
+        self.preview = preview
     }
 
     /// The feed the CarPlay scene uses, over the app's shared services. The
     /// cameras are the ones the phone draws: during guidance the route
     /// planner's, otherwise the camera store's, both after the user's
     /// camera-type filter.
-    convenience init(services: AppServices) {
+    convenience init(services: AppServices, preview: CarPlayPreviewRoute? = nil) {
         let planner = services.tripPlanner
         let locationManager = services.locationManager
         let idle = CarPlayIdleCameras(cameraStore: services.cameraStore)
@@ -80,7 +85,8 @@ final class CarPlayMapFeed {
             cameras: { planner.routeCameras.filter(CameraTypeFilter.fromDefaults().allows) },
             voiceEnabled: { VoiceSettings.fromDefaults().master },
             idleCameras: { idle.cameras(near: $0) },
-            stopIdleCameras: { idle.stop() }
+            stopIdleCameras: { idle.stop() },
+            preview: preview
         )
     }
 
@@ -121,7 +127,9 @@ final class CarPlayMapFeed {
         guard session.isActive else {
             noteReroute(nil)
             let fix = location()
-            return .idle(location: fix, cameras: idleCameras(fix))
+            var snapshot = NavigationSnapshot.idle(location: fix, cameras: idleCameras(fix))
+            preview?.apply(to: &snapshot)
+            return snapshot
         }
         noteReroute(session.lastReroute?.date)
         return NavigationSnapshot(

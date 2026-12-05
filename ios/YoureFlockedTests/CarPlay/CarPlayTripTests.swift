@@ -1,0 +1,163 @@
+import CoreLocation
+import XCTest
+@testable import YoureFlocked
+
+/// Destination entry and trip previews on the car: the wording, the phases,
+/// the bar and the list limits.
+final class CarPlayTripTests: XCTestCase {
+
+    private static let region = USStateBounds(id: "test-a", name: "Region A", minLat: -1, minLon: -1, maxLat: -0.1, maxLon: -0.1)
+
+    // MARK: - Error wording
+
+    /// Apple's guide: state the condition. Never send the driver to
+    /// Settings, to a download, or to the phone.
+    func testCarErrorTextStatesTheConditionOnly() {
+        let errors: [TripPlanningError] = [
+            .regionsNotDownloaded([Self.region]), .noOfflineRegion, .locationUnavailable, .invalidDestination,
+            .placeNotFound, .placeLookupFailed(reason: "Open Settings to allow it"), .searchUnavailable, .noRoute,
+            .routingFailed(reason: "Download a region in Settings"),
+        ]
+        for error in errors {
+            let titles = CarPlayTripText.errorTitles(error)
+            XCTAssertFalse(titles.isEmpty, "\(error)")
+            XCTAssertEqual(titles.last?.count, titles.map(\.count).min(), "the shortest comes last for \(error)")
+            for title in titles {
+                for banned in ["Settings", "phone", "Download ", "open ", "Open ", "Try ", "pick up"] {
+                    XCTAssertFalse(title.contains(banned), "\"\(title)\" contains \"\(banned)\"")
+                }
+            }
+        }
+        XCTAssertEqual(CarPlayTripText.errorTitles(.noRoute), ["No route found"])
+        XCTAssertEqual(CarPlayTripText.errorTitles(.noOfflineRegion).first,
+                       "Offline routing data isn\u{2019}t downloaded for this area")
+        XCTAssertEqual(CarPlayTripText.errorTitles(.regionsNotDownloaded([Self.region])).first,
+                       "Offline routing data for Region A isn\u{2019}t downloaded")
+    }
+
+    func testRetryIsOfferedOnlyWhereAskingAgainCanHelp() {
+        XCTAssertTrue(CarPlayTripText.offersRetry(.locationUnavailable))
+        XCTAssertTrue(CarPlayTripText.offersRetry(.routingFailed(reason: "x")))
+        for error: TripPlanningError in [.noRoute, .noOfflineRegion, .regionsNotDownloaded([Self.region]),
+                                         .placeNotFound, .invalidDestination, .searchUnavailable,
+                                         .placeLookupFailed(reason: "x")] {
+            XCTAssertFalse(CarPlayTripText.offersRetry(error), "\(error)")
+        }
+    }
+
+    func testStartFailureWording() {
+        XCTAssertEqual(CarPlayTripText.startFailureTitles(RoutingError.engineUnavailable),
+                       CarPlayTripText.errorTitles(.noOfflineRegion))
+        XCTAssertEqual(CarPlayTripText.startFailureTitles(RoutingError.invalidResponse).first,
+                       "Guidance couldn\u{2019}t start on this route")
+    }
+
+    // MARK: - Route choice text
+
+    func testCameraCounts() {
+        XCTAssertEqual(CarPlayTripText.cameraCount(0), "No cameras")
+        XCTAssertEqual(CarPlayTripText.cameraCount(1), "1 camera")
+        XCTAssertEqual(CarPlayTripText.cameraCount(4), "4 cameras")
+    }
+
+    func testChoiceTextLeadsWithTimeAndCameras() {
+        let text = CarPlayTripText.choice(cameras: 2, corridorCameras: 14, filterIsAll: true, time: "25 min",
+                                          distance: "12 mi", road: "Test Road", level: .balanced)
+        XCTAssertEqual(text.summary, ["25 min \u{00B7} 2 cameras \u{00B7} 12 mi", "25 min \u{00B7} 2 cameras", "25 min"])
+        XCTAssertEqual(text.additional, ["Via Test Road \u{00B7} Avoids 12 of 14 \u{00B7} Balanced avoidance",
+                                         "Avoids 12 of 14 \u{00B7} Balanced avoidance", "Balanced avoidance"])
+        XCTAssertEqual(text.selection, ["2 cameras \u{00B7} 25 min", "2 cameras"])
+    }
+
+    /// With a camera filter the corridor count covers types the driver
+    /// hid, so "Avoids N of M" is left out, as on the phone.
+    func testChoiceTextWithAFilterOrNoCamerasNearby() {
+        let filtered = CarPlayTripText.choice(cameras: 0, corridorCameras: 9, filterIsAll: false, time: "5 min",
+                                              distance: "1 mi", road: nil, level: .max)
+        XCTAssertEqual(filtered.additional, ["Max avoidance"])
+        XCTAssertEqual(filtered.summary.first, "5 min \u{00B7} No cameras \u{00B7} 1 mi")
+        let none = CarPlayTripText.choice(cameras: 0, corridorCameras: 0, filterIsAll: true, time: "5 min",
+                                          distance: "1 mi", road: "A", level: .low)
+        XCTAssertEqual(none.additional, ["Via A \u{00B7} Low avoidance", "Low avoidance"])
+    }
+
+    func testMainRoadIsTheLongestNamedStretch() {
+        func maneuver(_ names: [String], km: Double) -> ValhallaManeuver {
+            ValhallaManeuver(type: 1, instruction: "", streetNames: names, length: km, time: 0, beginShapeIndex: 0, endShapeIndex: 0)
+        }
+        XCTAssertEqual(CarPlayTripText.mainRoad([maneuver(["Short St"], km: 0.2), maneuver([], km: 9),
+                                                 maneuver(["Long Rd", "Alias"], km: 4)]), "Long Rd")
+        XCTAssertNil(CarPlayTripText.mainRoad([maneuver([], km: 1)]))
+    }
+
+    // MARK: - Phases
+
+    func testThePhaseFollowsGuidanceThenPlanningThenAWaitingPlan() {
+        func phase(planning: Bool = false, plan: Bool = false, attempted: Bool = false, starting: Bool = false,
+                   active: Bool = false, awaiting: Bool = false) -> CarPlayTripPhase {
+            .of(isPlanning: planning, hasPlan: plan, startAttempted: attempted, isStarting: starting,
+                isActive: active, awaitingStart: awaiting)
+        }
+        XCTAssertEqual(phase(), .browsing)
+        XCTAssertEqual(phase(planning: true), .planning)
+        XCTAssertEqual(phase(planning: true, plan: true), .planning, "a replan replaces the preview")
+        XCTAssertEqual(phase(plan: true), .previewing, "a plan made on the phone is previewed on the car")
+        XCTAssertEqual(phase(plan: true, attempted: true), .browsing, "a plan already driven isn't offered again")
+        XCTAssertEqual(phase(plan: true, attempted: true, awaiting: true), .starting, "Go before the controller reports")
+        XCTAssertEqual(phase(plan: true, attempted: true, starting: true), .starting)
+        XCTAssertEqual(phase(planning: true, active: true), .navigating)
+        XCTAssertEqual(phase(plan: true, attempted: true, active: true), .navigating)
+    }
+
+    // MARK: - Bar
+
+    func testTheBarForEachPhase() {
+        XCTAssertEqual(CarPlayTripBar.leading(.browsing), [.destination])
+        XCTAssertEqual(CarPlayTripBar.trailing(.browsing), [])
+        XCTAssertEqual(CarPlayTripBar.leading(.planning), [.cancel])
+        XCTAssertEqual(CarPlayTripBar.trailing(.planning), [.routing])
+        XCTAssertEqual(CarPlayTripBar.leading(.previewing), [.avoidance])
+        XCTAssertEqual(CarPlayTripBar.trailing(.previewing), [.cancel])
+        XCTAssertEqual(CarPlayTripBar.trailing(.starting), [.starting])
+        XCTAssertEqual(CarPlayTripBar.leading(.navigating), [])
+        XCTAssertFalse(CarPlayTripBar.Button.routing.isEnabled)
+        XCTAssertFalse(CarPlayTripBar.Button.starting.isEnabled)
+        XCTAssertTrue(CarPlayTripBar.Button.cancel.isEnabled)
+    }
+
+    func testTheTripBarMergesWithTheScenesBar() {
+        typealias Bar = (leading: [String], trailing: [String])
+        let trip: Bar = (["avoidance"], ["cancel"])
+        let browsing: Bar = (["simulate"], [])
+        let panning: Bar = (["simulate"], ["done"])
+        let guidance: Bar = (["voice"], ["end"])
+
+        let merged = CarPlayTripBar.merge(trip: trip, scene: browsing, navigating: false)
+        XCTAssertEqual(merged.leading, ["avoidance", "simulate"])
+        XCTAssertEqual(merged.trailing, ["cancel"])
+
+        let whilePanning = CarPlayTripBar.merge(trip: trip, scene: panning, navigating: false)
+        XCTAssertEqual(whilePanning.trailing, ["done"], "panning's way out wins")
+
+        let navigating = CarPlayTripBar.merge(trip: trip, scene: guidance, navigating: true)
+        XCTAssertEqual(navigating.leading, ["voice"])
+        XCTAssertEqual(navigating.trailing, ["end"])
+
+        let crowded = CarPlayTripBar.merge(trip: (["a", "b"], []), scene: (["c"], []), navigating: false)
+        XCTAssertEqual(crowded.leading, ["a", "b"], "at most two a side")
+    }
+
+    // MARK: - List limits
+
+    func testListLimits() {
+        XCTAssertEqual(CarPlayTripText.listLimit(reported: 24, listsLimited: false), 24)
+        XCTAssertEqual(CarPlayTripText.listLimit(reported: 24, listsLimited: true), 12, "some cars report 24 while limiting")
+        XCTAssertEqual(CarPlayTripText.listLimit(reported: 8, listsLimited: true), 8)
+
+        // Search plus five categories always; recents fill what's left.
+        XCTAssertTrue(CarPlayTripText.destinationCounts(categories: 5, recents: 8, limit: 24) == (5, 8))
+        XCTAssertTrue(CarPlayTripText.destinationCounts(categories: 5, recents: 8, limit: 12) == (5, 6))
+        XCTAssertTrue(CarPlayTripText.destinationCounts(categories: 5, recents: 8, limit: 4) == (3, 0))
+        XCTAssertTrue(CarPlayTripText.destinationCounts(categories: 5, recents: 8, limit: 0) == (0, 0))
+    }
+}
