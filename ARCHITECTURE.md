@@ -1375,7 +1375,9 @@ shows this app's guidance only as a notification banner along the bottom.
 `CarPlayDashboardSceneDelegate` puts the app's own map there:
 `CarPlayDashboardMapViewController` hosts a second `NavigationMapController`
 fed by its own `CarPlayMapFeed` over the same services, so it draws the
-same route, puck and cameras as the main car map. It has no buttons, gets
+same route, puck and cameras as the main car map, by the same camera rule
+(`camerasInView`: every camera in view, clustered, with its region loaded
+through `CarPlayMapFeed.visibleRegionChanged`). It has no buttons, gets
 no touches, and always follows the car heading-up in the detailed view
 (Apple asks the same of an instrument cluster map). Its display link is
 made for the Dashboard window's screen, and pauses with the Dashboard

@@ -419,6 +419,7 @@ final class CarPlaySceneSetupTests: XCTestCase {
         XCTAssertTrue(feed.isRunning)
         XCTAssertFalse(controller.map.configuration.showsCompass)
         XCTAssertFalse(controller.map.configuration.observesTouches)
+        XCTAssertTrue(controller.map.configuration.camerasInView, "the main car map's camera rule")
         XCTAssertTrue(controller.map.isFollowing)
         XCTAssertEqual(controller.map.orientation, .headingUp)
         XCTAssertEqual(controller.map.framing, .detailed)

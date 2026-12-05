@@ -182,7 +182,9 @@ private extension CarPlayDashboardShortcut {
 @MainActor
 final class CarPlayDashboardMapViewController: UIViewController {
 
-    let map = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
+    /// The main car map's camera rule (`camerasInView`): whatever is in
+    /// view, clustered, loaded for the region shown.
+    let map = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false, camerasInView: true))
     private let feed: CarPlayMapFeed
 
     /// - Parameter scene: the Dashboard scene, whose activation pauses and
@@ -204,6 +206,7 @@ final class CarPlayDashboardMapViewController: UIViewController {
         map.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(map.view)
         map.didMove(toParent: self)
+        map.onVisibleRegionChange = { [weak self] region in self?.feed.visibleRegionChanged(region) }
         feed.start { [weak self] snapshot in self?.map.update(snapshot) }
     }
 
