@@ -6,12 +6,16 @@ import SwiftUI
 struct SurveillanceLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: SurveillanceActivityAttributes.self) { context in
-            if context.isStale {
-                staleLockScreenView
-            } else if context.state.hasNavigation {
-                navigationLockScreenView(context: context)
-            } else {
-                lockScreenView(context: context)
+            ActivityFamilyLayout {
+                if context.isStale {
+                    staleLockScreenView
+                } else if context.state.hasNavigation {
+                    navigationLockScreenView(context: context)
+                } else {
+                    lockScreenView(context: context)
+                }
+            } small: {
+                smallView(context: context)
             }
         } dynamicIsland: { context in
             DynamicIsland {
@@ -170,6 +174,109 @@ struct SurveillanceLiveActivity: Widget {
                     .opacity(context.isStale ? 0.5 : 1.0)
             }
         }
+        // CarPlay's Dashboard (iOS 26) and Apple Watch's Smart Stack draw the
+        // small family. Without it CarPlay joins the compact leading and
+        // trailing views, which here are just an arrow and a distance.
+        .supplementalActivityFamilies([.small])
+    }
+
+    // MARK: - Small (CarPlay, Apple Watch)
+
+    /// Two rows for a 170 x 78 point card, the smallest CarPlay size in
+    /// Apple's guidelines. Cameras come first: during guidance CarPlay
+    /// already draws the turn on the Dashboard's map card, and the camera
+    /// warning is the reason the app is in the car. Nothing in it is a
+    /// button, since CarPlay turns them off.
+    @ViewBuilder
+    private func smallView(context: ActivityViewContext<SurveillanceActivityAttributes>) -> some View {
+        let state = context.state
+        VStack(alignment: .leading, spacing: 6) {
+            if context.isStale {
+                HStack(spacing: 6) {
+                    widgetIcon(size: 20).opacity(0.5)
+                    Text("Paused")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                }
+                Text("Open app to resume alerts")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                smallCameraRow(state)
+                if state.hasNavigation {
+                    smallTurnRow(state)
+                } else {
+                    HStack(spacing: 6) {
+                        widgetIcon(size: 16)
+                        Text(state.isTracking ? "Scanning" : "Paused")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .activityBackgroundTint(Color(red: 0.133, green: 0.188, blue: 0.239))
+    }
+
+    /// How many cameras are near and how far the nearest is.
+    @ViewBuilder
+    private func smallCameraRow(_ state: SurveillanceActivityAttributes.ContentState) -> some View {
+        HStack(spacing: 6) {
+            if state.nearbyCameraCount > 0 {
+                Image(systemName: cameraTypeIcon(state.nearestCameraType))
+                    .foregroundStyle(cameraTypeColor(state.nearestCameraType))
+                Text("\(state.nearbyCameraCount) camera\(state.nearbyCameraCount == 1 ? "" : "s")")
+                    .foregroundStyle(.white)
+                Spacer(minLength: 4)
+                if state.nearestCameraDistance >= 0 {
+                    Text(localizedDistanceText(state.nearestCameraDistance, units: state.resolvedDistanceUnits))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                }
+            } else {
+                Image(systemName: "checkmark.shield.fill")
+                    .foregroundStyle(.green)
+                Text("No cameras")
+                    .foregroundStyle(.white)
+            }
+        }
+        .font(.headline)
+    }
+
+    /// The next turn and the arrival time.
+    @ViewBuilder
+    private func smallTurnRow(_ state: SurveillanceActivityAttributes.ContentState) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: maneuver(state).symbolName)
+                .foregroundStyle(.white)
+            Text(turnDistanceLabel(state) ?? maneuver(state).displayLabel)
+                .monospacedDigit()
+                .foregroundStyle(state.isRerouting == true ? .orange : .white)
+            Spacer(minLength: 4)
+            if let eta = state.eta {
+                Image(systemName: "flag.checkered")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(eta, style: .time)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+    }
+
+    private func widgetIcon(size: CGFloat) -> some View {
+        Image("WidgetIcon")
+            .resizable()
+            .aspectRatio(contentMode: .fill)
+            .scaleEffect(1.12)
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size / 4, style: .continuous))
     }
 
     // MARK: - Stale Lock Screen
@@ -391,6 +498,23 @@ struct SurveillanceLiveActivity: Widget {
         case "alpr": return .red
         case "speed_camera": return .yellow
         default: return .orange
+        }
+    }
+}
+
+/// The lock screen's layout, or the small one where the system asks for
+/// the small family (`activityFamily`, read from the environment, so it has
+/// to be a view rather than a branch in the configuration's closure).
+private struct ActivityFamilyLayout<Medium: View, Small: View>: View {
+    @Environment(\.activityFamily) private var family
+    @ViewBuilder let medium: () -> Medium
+    @ViewBuilder let small: () -> Small
+
+    var body: some View {
+        if family == .small {
+            small()
+        } else {
+            medium()
         }
     }
 }

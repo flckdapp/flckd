@@ -1346,6 +1346,19 @@ What follows from that:
   reconnecting, `CarPlayGuidanceMachine` sees guidance running and an idle
   car and begins the car's session again, as for any connect mid-trip.
 
+**Live Activity in CarPlay.** CarPlay (iOS 26 and later) shows Live
+Activities on the Dashboard in the small activity family, the size Apple
+Watch's Smart Stack uses (Apple lists 240 x 78, 240 x 100 and 170 x 78
+points); without it CarPlay joins the Dynamic Island's compact leading and
+trailing views, which here were an arrow and a distance. The widget
+declares `.supplementalActivityFamilies([.small])` and draws two rows for
+it: the cameras near and the distance to the nearest, then the next turn
+with its distance and the arrival time (or "Scanning"/"Paused" without a
+trip). Cameras come first because CarPlay already shows the turn itself
+on the Dashboard. CarPlay turns off buttons in it, so it has none. The
+payload is unchanged. Where CarPlay places the card, and any guidance
+banner it draws over it, are CarPlay's layout, not the app's.
+
 **Not built yet.** The Dashboard and instrument cluster scenes.
 
 Debug builds log the launch order under unified logging category `launch`
