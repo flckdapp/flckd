@@ -86,6 +86,10 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     private(set) var lastReroute: RerouteInfo?
     private(set) var rerouteFailed = false
     private(set) var startError: Error?
+    /// How many times `start` has begun. `startError` stays until the next
+    /// start, so a screen that asked for one compares this with the count
+    /// when it asked to tell that attempt's outcome from an earlier one's.
+    private(set) var startCount = 0
     private(set) var tripSummary: TripSummary?
 
     /// The voice button's state. Per-trip only; persistent master and
@@ -135,6 +139,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     func start(plan: RoutePlan, destination: Destination, routeCameras: [SurveillanceCamera]) async {
         guard !isActive, !isStarting else { return }
         isStarting = true
+        startCount += 1
         VoicePromptPlayer.shared.updateContext(voiceContext)
         startError = nil
         tripSummary = nil

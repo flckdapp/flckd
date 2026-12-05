@@ -171,6 +171,26 @@ enum CarPlayTripPhase: Equatable {
     }
 }
 
+/// What became of the guidance start the car asked for.
+///
+/// `NavigationSessionController.startError` stays set until the next start
+/// begins, so an error on its own can be an earlier attempt's. The car notes
+/// the start count its own start will have and reads only that start's
+/// outcome: nothing until the count reaches it; then active is a start, and
+/// no longer starting with an error is a failure.
+enum CarPlayStartOutcome: Equatable {
+    case pending
+    case started
+    case failed
+
+    static func of(attempt: Int, startCount: Int, isStarting: Bool, isActive: Bool, hasError: Bool) -> CarPlayStartOutcome {
+        guard startCount >= attempt else { return .pending }
+        if isActive { return .started }
+        if isStarting { return .pending }
+        return hasError ? .failed : .started
+    }
+}
+
 /// The map template's navigation bar outside guidance: the trip flow's
 /// buttons, combined with the scene's own (Done while panning; the debug
 /// Simulate button).

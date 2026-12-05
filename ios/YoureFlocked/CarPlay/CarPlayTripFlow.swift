@@ -72,8 +72,10 @@ final class CarPlayTripFlow {
     var onChange: (() -> Void)?
 
     private(set) var phase = CarPlayTripPhase.browsing
-    /// True from Go until the controller reports starting, active or failed.
-    private var awaitingStart = false
+    /// The `NavigationSessionController.startCount` Go's start will have,
+    /// until that start's outcome is known, and the choice it was for, so
+    /// Try Again starts guidance on the same route.
+    private var requestedStart: (attempt: Int, choice: RouteChoice)?
     private var running = false
     private var observationGeneration = 0
     private var lastError: TripPlanningError?
@@ -146,6 +148,7 @@ final class CarPlayTripFlow {
         var isStarting: Bool
         var isActive: Bool
         var startError: Error?
+        var startCount: Int
     }
 
     private func refresh() {
@@ -155,7 +158,7 @@ final class CarPlayTripFlow {
         let inputs = withObservationTracking {
             Inputs(isPlanning: planner.isPlanning, hasPlan: planner.plan != nil, startAttempted: planner.startAttempted,
                    error: planner.error, isStarting: session.isStarting, isActive: session.isActive,
-                   startError: session.startError)
+                   startError: session.startError, startCount: session.startCount)
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.observationGeneration == current else { return }
@@ -166,22 +169,34 @@ final class CarPlayTripFlow {
     }
 
     private func apply(_ inputs: Inputs) {
-        if awaitingStart {
-            if inputs.isStarting || inputs.isActive || !inputs.startAttempted {
-                awaitingStart = false
-            } else if let error = inputs.startError {
-                awaitingStart = false
+        if let requested = requestedStart {
+            let outcome = CarPlayStartOutcome.of(attempt: requested.attempt, startCount: inputs.startCount,
+                                                 isStarting: inputs.isStarting, isActive: inputs.isActive,
+                                                 hasError: inputs.startError != nil)
+            switch outcome {
+            case .pending:
+                // The planner gave up on it (a new plan or a reset).
+                if !inputs.startAttempted { requestedStart = nil }
+            case .started:
+                requestedStart = nil
+            case .failed:
+                requestedStart = nil
                 Self.log.error("carplay guidance start failed")
-                presentAlert(CarPlayTripText.startFailureTitles(error), retry: true, planningError: false)
+                let choice = requested.choice
+                presentAlert(CarPlayTripText.startFailureTitles(inputs.startError ?? RoutingError.invalidResponse),
+                             retry: { [weak self] in self?.startGuidance(on: choice) }, planningError: false)
             }
         }
         let next = CarPlayTripPhase.of(isPlanning: inputs.isPlanning, hasPlan: inputs.hasPlan,
                                        startAttempted: inputs.startAttempted, isStarting: inputs.isStarting,
-                                       isActive: inputs.isActive, awaitingStart: awaitingStart)
+                                       isActive: inputs.isActive, awaitingStart: requestedStart != nil)
         if inputs.error != lastError {
             lastError = inputs.error
             if let error = inputs.error, next != .navigating {
-                presentAlert(CarPlayTripText.errorTitles(error), retry: CarPlayTripText.offersRetry(error), planningError: true)
+                let planner = self.planner
+                let retry: (() -> Void)? = CarPlayTripText.offersRetry(error)
+                    ? { Task.immediate { _ = await planner.retry() } } : nil
+                presentAlert(CarPlayTripText.errorTitles(error), retry: retry, planningError: true)
             } else if inputs.error == nil, alertShowsPlanningError {
                 dismissAlert()
             }
@@ -335,11 +350,18 @@ final class CarPlayTripFlow {
     func startedTrip(_ trip: CPTrip, using routeChoice: CPRouteChoice) {
         guard trip === shownTrip, let choice = routeChoice.userInfo as? RouteChoice else { return }
         hidePreviews()
-        awaitingStart = true
+        startGuidance(on: choice)
+    }
+
+    /// Starts guidance on `choice` and watches that start, by the
+    /// controller's start count, so an earlier failed start's error is never
+    /// mistaken for this one's.
+    private func startGuidance(on choice: RouteChoice) {
+        requestedStart = (session.startCount + 1, choice)
         if !planner.startGuidance(with: choice) {
             // The plan changed or guidance is already running elsewhere;
             // whatever the planner now holds is shown instead.
-            awaitingStart = false
+            requestedStart = nil
         }
         refresh()
     }
@@ -401,20 +423,18 @@ final class CarPlayTripFlow {
 
     /// An alert stating the condition, with Try Again where asking again
     /// could work. One at a time; a newer one replaces it.
-    private func presentAlert(_ titles: [String], retry: Bool, planningError: Bool) {
+    private func presentAlert(_ titles: [String], retry: (() -> Void)?, planningError: Bool) {
         guard let interfaceController else { return }
         var actions: [CPAlertAction] = []
-        if retry {
+        if let retry {
             actions.append(CPAlertAction(title: "Try Again", style: .default) { [weak self] _ in
-                guard let self else { return }
-                self.dismissAlert()
-                let planner = self.planner
-                Task.immediate { _ = await planner.retry() }
+                self?.dismissAlert()
+                retry()
             })
         }
         actions.append(CPAlertAction(title: "OK", style: .cancel) { [weak self] _ in
             self?.dismissAlert()
-            self?.planner.dismissError()
+            if planningError { self?.planner.dismissError() }
         })
         let alert = CPAlertTemplate(titleVariants: titles, actions: Array(actions.prefix(Int(CPAlertTemplate.maximumActionCount))))
         let present = { [weak self] in

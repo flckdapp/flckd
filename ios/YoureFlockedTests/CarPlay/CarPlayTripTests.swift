@@ -160,4 +160,54 @@ final class CarPlayTripTests: XCTestCase {
         XCTAssertTrue(CarPlayTripText.destinationCounts(categories: 5, recents: 8, limit: 4) == (3, 0))
         XCTAssertTrue(CarPlayTripText.destinationCounts(categories: 5, recents: 8, limit: 0) == (0, 0))
     }
+
+    // MARK: - Watching the car's own start
+
+    /// An earlier failed start leaves its error on the controller until the
+    /// next start begins; the car's Go must not read it as its own.
+    func testAnEarlierStartsErrorIsNotThisStartsFailure() {
+        XCTAssertEqual(CarPlayStartOutcome.of(attempt: 3, startCount: 2, isStarting: false, isActive: false, hasError: true),
+                       .pending, "this start hasn't begun; the error is the last one's")
+    }
+
+    func testThisStartsFailureIsReported() {
+        XCTAssertEqual(CarPlayStartOutcome.of(attempt: 3, startCount: 3, isStarting: true, isActive: false, hasError: false),
+                       .pending)
+        XCTAssertEqual(CarPlayStartOutcome.of(attempt: 3, startCount: 3, isStarting: false, isActive: false, hasError: true),
+                       .failed)
+    }
+
+    func testASuccessfulStartIsNotAFailure() {
+        XCTAssertEqual(CarPlayStartOutcome.of(attempt: 3, startCount: 3, isStarting: false, isActive: true, hasError: false),
+                       .started)
+        // Started and already ended (End pressed at once): nothing to report.
+        XCTAssertEqual(CarPlayStartOutcome.of(attempt: 3, startCount: 3, isStarting: false, isActive: false, hasError: false),
+                       .started)
+    }
+
+    /// The controller's side: a failed start counts and keeps its error,
+    /// which reads as a failure for that attempt and as nothing for the next.
+    @MainActor func testAFailedControllerStartIsTheCarsFailureOnlyForItsOwnAttempt() async {
+        let controller = NavigationSessionController(
+            locationManager: LocationManager(), cameraStore: CameraStore(), proximityEngine: ProximityAlertEngine(),
+            liveActivityManager: LiveActivityManager(activityRequestsEnabled: false), routingService: ValhallaRoutingService())
+        controller.debugNavigationResponse = Data("not a route".utf8)
+        let a = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+        let b = CLLocationCoordinate2D(latitude: 0, longitude: 0.003)
+        let plan = RoutePlan(route: ValhallaRoute(coordinates: [a, b], distanceKm: 0.33, timeSeconds: 30, maneuvers: []),
+                             avoidedCount: 0, totalCount: 0, requestJSON: Data("{}".utf8), candidateIndex: 0)
+        let attempt = controller.startCount + 1
+
+        await controller.start(plan: plan, destination: .init(name: "Test", coordinate: b), routeCameras: [])
+
+        XCTAssertEqual(controller.startCount, attempt)
+        XCTAssertNotNil(controller.startError)
+        XCTAssertFalse(controller.isStarting)
+        XCTAssertFalse(controller.isActive)
+        XCTAssertEqual(CarPlayStartOutcome.of(attempt: attempt, startCount: controller.startCount, isStarting: controller.isStarting,
+                                              isActive: controller.isActive, hasError: controller.startError != nil), .failed)
+        XCTAssertEqual(CarPlayStartOutcome.of(attempt: attempt + 1, startCount: controller.startCount, isStarting: controller.isStarting,
+                                              isActive: controller.isActive, hasError: controller.startError != nil), .pending,
+                       "the next Go doesn't inherit it")
+    }
 }
