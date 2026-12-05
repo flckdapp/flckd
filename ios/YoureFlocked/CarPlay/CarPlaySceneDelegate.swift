@@ -241,29 +241,36 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         tripFlow?.startedTrip(trip, using: routeChoice)
     }
 
-    func mapTemplateShouldProvideNavigationMetadata(_ mapTemplate: CPMapTemplate) -> Bool {
+    // The questions below are `nonisolated` and read only their arguments.
+    // `CPMapTemplateDelegate` is declared main-actor, but CarPlay asks
+    // `shouldShowNotificationFor` from a background XPC queue when a trip
+    // starts while this scene is in the background (the Dashboard in front):
+    // Swift's main-actor check stopped the app there (CarPlay Simulator,
+    // iOS 27.2). The others are pure answers of the same kind.
+
+    nonisolated func mapTemplateShouldProvideNavigationMetadata(_ mapTemplate: CPMapTemplate) -> Bool {
         true
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, displayStyleFor maneuver: CPManeuver) -> CPManeuverDisplayStyle {
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, displayStyleFor maneuver: CPManeuver) -> CPManeuverDisplayStyle {
         CarPlayGuidanceSession.displayStyle(for: maneuver)
     }
 
     /// With another app on the car's screen, CarPlay shows the next
     /// maneuver as a banner, and updates its distance there (Apple's guide,
     /// "shouldShowNotificationFor").
-    func mapTemplate(_ mapTemplate: CPMapTemplate, shouldShowNotificationFor maneuver: CPManeuver) -> Bool {
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, shouldShowNotificationFor maneuver: CPManeuver) -> Bool {
         CarPlayGuidanceSession.showsNotification(for: maneuver)
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, shouldUpdateNotificationFor maneuver: CPManeuver,
-                     with travelEstimates: CPTravelEstimates) -> Bool {
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, shouldUpdateNotificationFor maneuver: CPManeuver,
+                                 with travelEstimates: CPTravelEstimates) -> Bool {
         CarPlayGuidanceSession.showsNotification(for: maneuver)
     }
 
     /// With another app on the car's screen, every navigation alert shows as
     /// a banner: the arrival, and camera warnings (`CarPlayCameraAlerts`).
-    func mapTemplate(_ mapTemplate: CPMapTemplate, shouldShowNotificationFor navigationAlert: CPNavigationAlert) -> Bool {
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, shouldShowNotificationFor navigationAlert: CPNavigationAlert) -> Bool {
         true
     }
 

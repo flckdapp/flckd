@@ -480,12 +480,17 @@ final class CarPlayGuidanceSession {
 
     /// Apple's guide: lanes use the second slot with the symbol-only style.
     /// Everything else has its symbol before the text, as CoMaps does.
-    static func displayStyle(for maneuver: CPManeuver) -> CPManeuverDisplayStyle {
+    /// Nonisolated, like `showsNotification(for:)`: the map template's
+    /// delegate answers from whatever thread CarPlay asks on.
+    nonisolated static func displayStyle(for maneuver: CPManeuver) -> CPManeuverDisplayStyle {
         (maneuver.userInfo as? String) == ManeuverRole.lanes.rawValue ? .symbolOnly : .leadingSymbol
     }
 
     /// Banners over other apps: the turn card's maneuvers, not the lane strip.
-    static func showsNotification(for maneuver: CPManeuver) -> Bool {
+    /// CarPlay asks this off the main thread when a trip starts while the
+    /// app's car screen is in the background (`CarPlaySceneDelegate`), so it
+    /// reads only the maneuver it is given.
+    nonisolated static func showsNotification(for maneuver: CPManeuver) -> Bool {
         (maneuver.userInfo as? String) == ManeuverRole.primary.rawValue
     }
 
