@@ -58,7 +58,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // A CarPlay-only launch never builds the phone's window, which used
         // to do this: cached cameras, location request, Live Activity.
         Task { await AppServices.shared.startLaunchWork() }
-        let previewRoute = CarPlayPreviewRoute()
+        // Shared with the Dashboard's map, which draws the preview too.
+        let previewRoute = CarPlayPreviewRoute.shared
         let map = CarPlayMapViewController(feed: CarPlayMapFeed(services: AppServices.shared, preview: previewRoute))
         map.apply(contentStyle: templateApplicationScene.contentStyle)
         map.map.orientation = NavigationMapOrientation.stored()

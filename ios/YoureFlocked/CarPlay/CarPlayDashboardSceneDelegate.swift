@@ -46,7 +46,7 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         // The Dashboard can be all of CarPlay the app is asked for.
         Task { await AppServices.shared.startLaunchWork() }
         let map = CarPlayDashboardMapViewController(
-            feed: CarPlayMapFeed(services: AppServices.shared), scene: templateApplicationDashboardScene)
+            feed: CarPlayMapFeed(services: AppServices.shared, preview: .shared), scene: templateApplicationDashboardScene)
         window.rootViewController = map
         mapViewController = map
         dashboardScene = templateApplicationDashboardScene
@@ -172,10 +172,15 @@ private extension CarPlayDashboardShortcut {
 /// the detailed view (Apple's guide asks the same of the instrument
 /// cluster's map: minimal, detailed, heading up).
 ///
-/// MapKit keeps the car in the middle of the window's safe area, which is
-/// where CarPlay leaves room for the card's guidance or buttons. Light and
-/// dark come from the window's traits: unlike the main scene, the Dashboard
-/// scene reports no content style.
+/// Its feed reads the same trip preview route as the main car map
+/// (`CarPlayPreviewRoute.shared`), so a previewed route shows here too.
+///
+/// Measured on CarPlay Simulator, the window is the whole map card with no
+/// safe-area insets: CarPlay draws the guidance and the shortcut buttons in
+/// a separate card beside it. MapKit centres the car in the safe area all
+/// the same, so an inset some other car reports would still be kept clear.
+/// Light and dark come from the window's traits: unlike the main scene, the
+/// Dashboard scene reports no content style.
 ///
 /// Call `stop()` when the scene disconnects: the map's display link retains
 /// the map controller.

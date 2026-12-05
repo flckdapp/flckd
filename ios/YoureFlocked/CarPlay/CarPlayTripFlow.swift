@@ -19,6 +19,10 @@ final class CarPlayPreviewRoute {
         var cameras: [SurveillanceCamera]
     }
 
+    /// The one the car's main screen shows and the Dashboard's map reads.
+    /// `CarPlayTripFlow.stop()` clears it when the main scene goes.
+    static let shared = CarPlayPreviewRoute()
+
     private(set) var drawing: Drawing?
 
     func show(_ drawing: Drawing?) {
