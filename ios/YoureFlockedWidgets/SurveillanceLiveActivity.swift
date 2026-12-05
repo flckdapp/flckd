@@ -227,8 +227,7 @@ struct SurveillanceLiveActivity: Widget {
     private func smallCameraRow(_ state: SurveillanceActivityAttributes.ContentState) -> some View {
         HStack(spacing: 6) {
             if state.nearbyCameraCount > 0 {
-                Image(systemName: cameraTypeIcon(state.nearestCameraType))
-                    .foregroundStyle(cameraTypeColor(state.nearestCameraType))
+                cameraMarker(state.nearestCameraType)
                 Text("\(state.nearbyCameraCount) camera\(state.nearbyCameraCount == 1 ? "" : "s")")
                     .foregroundStyle(.white)
                 Spacer(minLength: 4)
@@ -252,7 +251,7 @@ struct SurveillanceLiveActivity: Widget {
     private func smallTurnRow(_ state: SurveillanceActivityAttributes.ContentState) -> some View {
         HStack(spacing: 6) {
             Image(systemName: maneuver(state).symbolName)
-                .foregroundStyle(.white)
+                .foregroundStyle(Self.accent)
             Text(turnDistanceLabel(state) ?? maneuver(state).displayLabel)
                 .monospacedDigit()
                 .foregroundStyle(state.isRerouting == true ? .orange : .white)
@@ -267,6 +266,30 @@ struct SurveillanceLiveActivity: Widget {
             }
         }
         .font(.subheadline.weight(.semibold))
+    }
+
+    /// The app's teal (`NavigationPalette.accent`, which the widget target
+    /// can't see).
+    private static let accent = Color(red: 0.0, green: 0.7, blue: 0.65)
+
+    /// The phone map's camera marker: a white ring around the kind's colour
+    /// (`CameraMarkerView`), so the card reads like the map.
+    private func cameraMarker(_ type: String) -> some View {
+        ZStack {
+            Circle().fill(.white).frame(width: 15, height: 15)
+            Circle().fill(markerColor(type)).frame(width: 11, height: 11)
+        }
+    }
+
+    /// `CameraMarkerView`'s colours, by the payload's type string.
+    private func markerColor(_ type: String) -> Color {
+        switch type.lowercased() {
+        case "alpr": return .red
+        case "camera": return .orange
+        case "speed_camera": return .yellow
+        case "gunshot_detector": return .purple
+        default: return .gray
+        }
     }
 
     private func widgetIcon(size: CGFloat) -> some View {
