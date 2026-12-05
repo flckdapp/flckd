@@ -1,4 +1,5 @@
 import CoreLocation
+import MapKit
 import Observation
 
 /// Builds the CarPlay map's snapshots from the same objects the phone's
@@ -14,11 +15,18 @@ import Observation
 /// car's map is fed no more often than the phone's, which SwiftUI rebuilds
 /// once per update for the same changes.
 ///
-/// While guidance runs, the snapshot is `NavigationSnapshot(session:…)` with
-/// the route planner's cameras, as on the phone. Otherwise it is the idle
-/// snapshot: the latest fix from the location manager and the nearby
-/// cameras the phone's map shows (`CarPlayIdleCameras`), plus the route of a
-/// trip preview while one is shown (`CarPlayPreviewRoute`).
+/// While guidance runs, the snapshot is `NavigationSnapshot(session:…)`.
+/// Otherwise it is the idle snapshot: the latest fix from the location
+/// manager, plus the route of a trip preview while one is shown
+/// (`CarPlayPreviewRoute`).
+///
+/// The cameras follow one rule: the map draws whatever is in view
+/// (`NavigationMapController` with `camerasInView`) out of the loaded
+/// cameras the phone's map shows (`CarPlayIdleCameras`), and while a route
+/// is previewed or guided, every camera fetched along that route as well,
+/// so the whole route's cameras appear when it is in view. The combined
+/// array is rebuilt only when either part changes, so the map's comparison
+/// stays a buffer check between fetches.
 @MainActor
 final class CarPlayMapFeed {
 
@@ -27,6 +35,8 @@ final class CarPlayMapFeed {
     private let cameras: @MainActor () -> [SurveillanceCamera]
     private let idleCameras: @MainActor (CLLocation?) -> [SurveillanceCamera]
     private let stopIdleCameras: @MainActor () -> Void
+    private let coverRegion: @MainActor (MKCoordinateRegion) -> Void
+    private var combined = CameraUnion()
     private let voiceEnabled: @MainActor () -> Bool
     private let rerouteNoticeSeconds: Double
     /// A trip preview's route, drawn while no guidance runs.
@@ -58,6 +68,7 @@ final class CarPlayMapFeed {
         voiceEnabled: @escaping @MainActor () -> Bool,
         idleCameras: @escaping @MainActor (CLLocation?) -> [SurveillanceCamera] = { _ in [] },
         stopIdleCameras: @escaping @MainActor () -> Void = {},
+        coverRegion: @escaping @MainActor (MKCoordinateRegion) -> Void = { _ in },
         rerouteNoticeSeconds: Double = NavigationView.rerouteToastSeconds,
         preview: CarPlayPreviewRoute? = nil
     ) {
@@ -66,6 +77,7 @@ final class CarPlayMapFeed {
         self.cameras = cameras
         self.idleCameras = idleCameras
         self.stopIdleCameras = stopIdleCameras
+        self.coverRegion = coverRegion
         self.voiceEnabled = voiceEnabled
         self.rerouteNoticeSeconds = rerouteNoticeSeconds
         self.preview = preview
@@ -86,11 +98,17 @@ final class CarPlayMapFeed {
             voiceEnabled: { VoiceSettings.fromDefaults().master },
             idleCameras: { idle.cameras(near: $0) },
             stopIdleCameras: { idle.stop() },
+            coverRegion: { idle.cover(visible: $0) },
             preview: preview
         )
     }
 
     var isRunning: Bool { apply != nil }
+
+    /// The car map now shows `region`: load the cameras for it.
+    func visibleRegionChanged(_ region: MKCoordinateRegion) {
+        coverRegion(region)
+    }
 
     /// Calls `apply` now with the current snapshot, then after every change.
     func start(_ apply: @escaping (NavigationSnapshot) -> Void) {
@@ -127,17 +145,38 @@ final class CarPlayMapFeed {
         guard session.isActive else {
             noteReroute(nil)
             let fix = location()
-            var snapshot = NavigationSnapshot.idle(location: fix, cameras: idleCameras(fix))
+            let route = preview?.drawing?.cameras ?? []
+            var snapshot = NavigationSnapshot.idle(location: fix, cameras: combined.of(idleCameras(fix), route))
             preview?.apply(to: &snapshot)
             return snapshot
         }
         noteReroute(session.lastReroute?.date)
+        let fix = location()
         return NavigationSnapshot(
             session: session,
-            cameras: cameras(),
+            cameras: combined.of(idleCameras(fix), cameras()),
             voiceEnabled: voiceEnabled(),
             showsRerouteResult: showsRerouteResult
         )
+    }
+
+    /// Two camera lists as one, without duplicates, rebuilt only when either
+    /// list changes. The same inputs hand back the same array.
+    struct CameraUnion {
+        private var inputs: ([SurveillanceCamera], [SurveillanceCamera])?
+        private var output: [SurveillanceCamera] = []
+
+        mutating func of(_ first: [SurveillanceCamera], _ second: [SurveillanceCamera]) -> [SurveillanceCamera] {
+            if let inputs, inputs.0 == first, inputs.1 == second { return output }
+            inputs = (first, second)
+            if second.isEmpty {
+                output = first
+            } else {
+                let known = Set(first.map(\.id))
+                output = first + second.filter { !known.contains($0.id) }
+            }
+            return output
+        }
     }
 
     /// The phone shows a reroute's result for a few seconds after each

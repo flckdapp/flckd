@@ -25,6 +25,16 @@ import UIKit
         /// CarPlay delivers no touches to its window; its map buttons call
         /// `zoomIn()`, `zoomOut()` and `pan(_:)` instead.
         var observesTouches = true
+        /// Which cameras get markers. False (the phone's driving screen):
+        /// those within 5 km of the car, reconciled each kilometre, which
+        /// covers the follow camera's view at any speed; the phone's driving
+        /// screen is only shown during guidance, and its route's cameras
+        /// near the car are the ones that matter there. True (CarPlay, which
+        /// browses, pans, zooms out and previews whole routes): those in the
+        /// visible region plus a margin, clustered past the main map's
+        /// threshold (`CameraMapContent`), reconciled when the region
+        /// settles, at most once a second.
+        var camerasInView = false
     }
 
     let configuration: Configuration
@@ -35,6 +45,12 @@ import UIKit
     /// Called whenever `isFollowing` changes, including from `recenter()` and
     /// `stopFollowing()`.
     var onFollowingChange: ((Bool) -> Void)?
+
+    /// With `camerasInView`, called with the region each time the markers
+    /// are reconciled for it, so the host can load cameras for what is in
+    /// view. At most once a second, and only once the region has moved
+    /// noticeably.
+    var onVisibleRegionChange: ((MKCoordinateRegion) -> Void)?
 
     /// Edges of this view the host draws over. The follow camera keeps the car
     /// in the middle of what's left. Zero on the phone, where the driving
@@ -104,6 +120,11 @@ import UIKit
     private var lastMapHeading = Double.nan
     private var renderRoute: [CLLocationCoordinate2D] = []
     private var annotationCenter: CLLocationCoordinate2D?
+    private var clusterAnnotations: [String: CameraClusterAnnotation] = [:]
+    private var culledRegion: MKCoordinateRegion?
+    private var cullTask: Task<Void, Never>?
+    private var cullForced = false
+    private var lastCull: TimeInterval = 0
     private var sceneObservers: [NSObjectProtocol] = []
     private let followingPuck = NavigationPuckView()
     private var followState = NavigationFollowState()
@@ -232,6 +253,19 @@ import UIKit
     /// True while a destination pin is on the map.
     var showsDestination: Bool { destination != nil }
 
+    /// Shows `region` at once and stops following, as a pan would. A test
+    /// seam: the display link that moves the camera needs a window.
+    func show(region: MKCoordinateRegion) {
+        stopFollowing()
+        map.setRegion(region, animated: false)
+    }
+
+    /// How many camera markers and cluster badges are on the map now.
+    var shownCameraMarkers: (cameras: Int, clusters: Int) {
+        (map.annotations.filter { cameraModels[ObjectIdentifier($0)] != nil }.count,
+         map.annotations.filter { $0 is CameraClusterAnnotation }.count)
+    }
+
     /// The MapKit view's frame in this controller's view.
     var mapViewFrame: CGRect { map.frame }
 
@@ -251,6 +285,8 @@ import UIKit
     /// stops moving for good; make a new controller to show it again.
     func stop() {
         endContinuousPan()
+        cullTask?.cancel()
+        cullTask = nil
         link?.invalidate()
         link = nil
         for observer in sceneObservers { NotificationCenter.default.removeObserver(observer) }
@@ -539,8 +575,9 @@ import UIKit
         refreshPause()
         if cameras != snapshot.cameras {
             replaceCameras(with: snapshot.cameras)
+            if configuration.camerasInView { scheduleCull(force: true) }
         }
-        if let here = snapshot.userLocation?.coordinates.clLocationCoordinate2D,
+        if !configuration.camerasInView, let here = snapshot.userLocation?.coordinates.clLocationCoordinate2D,
            annotationCenter.map({ NavigationMotion.distance($0, here) >= 1000 }) ?? true {
             annotationCenter = here
             // Reconcile at kilometre boundaries, not display ticks. The
@@ -615,6 +652,63 @@ import UIKit
         annotationCenter = nil
     }
 
+    // MARK: - Cameras In View
+
+    /// Reconciles the markers for the visible region soon: after a short
+    /// settle, and no sooner than a second after the last time. `force`
+    /// reconciles even if the region hasn't moved (the camera set changed).
+    /// The follow camera moves the region every frame, so this coalesces
+    /// those into at most one reconcile a second, and skips it while the
+    /// region stays inside the drawn margin.
+    private func scheduleCull(force: Bool) {
+        cullForced = cullForced || force
+        guard cullTask == nil else { return }
+        let wait = max(Self.cullSettle, Self.cullInterval - (CACurrentMediaTime() - lastCull))
+        cullTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard let self, !Task.isCancelled else { return }
+            self.cullTask = nil
+            self.cull()
+        }
+    }
+
+    private static let cullSettle: TimeInterval = 0.25
+    private static let cullInterval: TimeInterval = 1
+
+    private func cull() {
+        let region = map.region
+        let force = cullForced
+        cullForced = false
+        guard region.span.latitudeDelta > 0, force || CameraMapContent.needsRecull(from: culledRegion, to: region) else { return }
+        culledRegion = region
+        lastCull = CACurrentMediaTime()
+        let content = CameraMapContent.content(cameras: cameras, region: region)
+
+        let wanted = Set(content.cameras.map(\.id))
+        let shown = map.annotations.compactMap { annotation -> (Int64, MKAnnotation)? in
+            guard let camera = cameraModels[ObjectIdentifier(annotation)] else { return nil }
+            return (camera.id, annotation)
+        }
+        let shownIDs = Set(shown.map(\.0))
+        let leaving = shown.filter { !wanted.contains($0.0) }.map(\.1)
+        map.removeAnnotations(leaving)
+        for annotation in leaving { cameraHosts[ObjectIdentifier(annotation)] = nil }
+        map.addAnnotations(content.cameras.compactMap { shownIDs.contains($0.id) ? nil : cameraAnnotationsByID[$0.id] })
+
+        let nextClusters = Dictionary(content.clusters.map { (CameraClusterAnnotation.key(for: $0), $0) },
+                                      uniquingKeysWith: { first, _ in first })
+        let staleClusters = clusterAnnotations.filter { nextClusters[$0.key] == nil }
+        map.removeAnnotations(Array(staleClusters.values))
+        for key in staleClusters.keys { clusterAnnotations[key] = nil }
+        let newClusters = nextClusters.filter { clusterAnnotations[$0.key] == nil }.map { key, cluster in
+            (key, CameraClusterAnnotation(cluster))
+        }
+        for (key, annotation) in newClusters { clusterAnnotations[key] = annotation }
+        map.addAnnotations(newClusters.map(\.1))
+
+        onVisibleRegionChange?(region)
+    }
+
     private func sameGeometry(_ a: [CLLocationCoordinate2D], _ b: [CLLocationCoordinate2D]) -> Bool {
         a.count == b.count && zip(a, b).allSatisfy { $0.latitude == $1.latitude && $0.longitude == $1.longitude }
     }
@@ -674,6 +768,7 @@ import UIKit
     // MARK: - Touches
 
     func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+        if configuration.camerasInView { scheduleCull(force: false) }
         // An interrupted animation also ends here; only forget the target
         // once the camera has reached it.
         if let pending = pendingCamera, NavigationCameraControls.sameCamera(mapView.camera, pending) {
@@ -732,6 +827,14 @@ import UIKit
             view.frame = artwork.frame
             view.addSubview(artwork)
             view.isHidden = true
+            return view
+        }
+        if let cluster = annotation as? CameraClusterAnnotation {
+            // Display only: CarPlay delivers no touches to the map.
+            let view = MKAnnotationView(annotation: annotation, reuseIdentifier: "camera-cluster")
+            let badge = CameraClusterBadge(count: cluster.count)
+            view.frame = badge.frame
+            view.addSubview(badge)
             return view
         }
         if let camera = cameraModels[ObjectIdentifier(annotation)] {
@@ -821,6 +924,54 @@ private final class NavigationPuckView: UIView {
     }
 
     required init?(coder: NSCoder) { nil }
+}
+
+/// A cluster badge's annotation, keyed by its cell and count so an unchanged
+/// cluster keeps its annotation across reconciles.
+private final class CameraClusterAnnotation: MKPointAnnotation {
+    let count: Int
+
+    init(_ cluster: CameraMapContent.Cluster) {
+        count = cluster.count
+        super.init()
+        coordinate = cluster.coordinate
+        title = "\(cluster.count) cameras"
+    }
+
+    static func key(for cluster: CameraMapContent.Cluster) -> String { "\(cluster.id)-\(cluster.count)" }
+}
+
+/// The phone map's cluster badge in UIKit: the count in a red circle.
+private final class CameraClusterBadge: UIView {
+    init(count: Int) {
+        let text = count >= 1000 ? String(format: "%.1fk", Double(count) / 1000) : "\(count)"
+        let label = UILabel()
+        label.text = text
+        label.font = .preferredFont(forTextStyle: .caption1).withBoldTrait()
+        label.textColor = .white
+        label.textAlignment = .center
+        let side = max(30, label.intrinsicContentSize.width + 14)
+        super.init(frame: CGRect(x: 0, y: 0, width: side, height: side))
+        backgroundColor = UIColor.systemRed.withAlphaComponent(0.88)
+        layer.cornerRadius = side / 2
+        layer.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
+        layer.borderWidth = 1.5
+        layer.shadowOpacity = 0.3
+        layer.shadowRadius = 3
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+        label.frame = bounds
+        addSubview(label)
+        isUserInteractionEnabled = false
+        accessibilityLabel = "\(count) cameras"
+    }
+
+    required init?(coder: NSCoder) { nil }
+}
+
+private extension UIFont {
+    func withBoldTrait() -> UIFont {
+        fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: 0) } ?? self
+    }
 }
 
 /// Which camera annotations a new camera set needs removed and added,

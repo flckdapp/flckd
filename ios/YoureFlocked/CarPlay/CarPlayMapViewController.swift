@@ -20,7 +20,7 @@ import UIKit
 @MainActor
 final class CarPlayMapViewController: UIViewController {
 
-    let map = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
+    let map = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false, camerasInView: true))
     private let feed: CarPlayMapFeed
     private let guideTracker = UIView()
     private var guideConstraints: [NSLayoutConstraint] = []
@@ -52,6 +52,7 @@ final class CarPlayMapViewController: UIViewController {
         guideTracker.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(guideTracker)
 
+        map.onVisibleRegionChange = { [weak self] region in self?.feed.visibleRegionChanged(region) }
         feed.start { [weak self] snapshot in self?.map.update(snapshot) }
     }
 

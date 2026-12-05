@@ -1013,26 +1013,45 @@ puck stayed put, so the map jumped under the puck with every press.
 the first change schedules one rebuild on the main actor, which registers
 again. Changes in the same main-actor turn give one rebuild, so the car's map
 is fed no more often than SwiftUI feeds the phone's. While guidance runs the
-snapshot is `NavigationSnapshot(session:…)` with the route planner's cameras
-after the user's camera filter, the master Voice setting and a six-second
-reroute notice, as on the phone. Otherwise it is
+snapshot is `NavigationSnapshot(session:…)` with the master Voice setting
+and a six-second reroute notice, as on the phone. Otherwise it is
 `NavigationSnapshot.idle(location:cameras:)`: the location manager's latest
-fix, off route, with no route or destination, and the cameras the phone's
-map shows (`CarPlayIdleCameras`): the camera store's, through the same
-camera-type filter, with the same markers. The map controller shows those
-within 5 km of the car, reconciled each kilometre, as it does during
-guidance. The idle snapshot is rebuilt on every fix, so the filtered set is
-cached and handed back as the same array until the store or the filter
-changes, and the controller diffs camera annotations by camera ID instead
-of rebuilding them all when the set changes: the store's whole set changes
-with every fetch, and rebuilding every marker view is the annotation churn
-that once starved the main actor. Proximity detection loads only the
-whole-degree cell the car is in, so the idle map also asks the store, every
-kilometre, for the cells within the fetch radius, as the phone's map does
-for its visible region; the store fetches only cells it hasn't loaded. The
-kilometre counts from the last request that left the area loaded: one the
-store dropped (its five-second floor) or that failed is retried from the
-car's position ten seconds later. The
+fix, off route, with no route or destination unless a trip is previewed.
+
+**Cameras on the car map** follow one rule. The map draws what is in view
+(`NavigationMapController.Configuration.camerasInView`): the cameras in the
+visible region plus a margin, clustered into display-only numbered badges
+past 600 (`CameraMapContent`, the phone main map's own culling and grid
+clustering, factored out so both call it). The set it draws from is the
+cameras the phone's map shows (`CarPlayIdleCameras`: the camera store's,
+through the same camera-type filter), and while a route is previewed or
+guided, every camera fetched along that route as well (`TripPlanner`
+fetches along every choice), so the whole route's cameras show when the
+overview frames it, not only those near the car. Markers are reconciled
+when the region settles (MapKit's region-change callback, which the follow
+camera fires every frame), at most once a second and only once the region
+has moved past half the drawn margin or the zoom changed by a fifth; the
+follow camera at driving speed redraws every few seconds, and nothing is
+done per frame. The controller diffs camera annotations by camera ID, and
+the feed hands the same combined array back until either part changes:
+the store's set changes with every fetch, and rebuilding every marker view
+is the annotation churn that once starved the main actor. The phone's
+driving screen keeps its 5 km rule, reconciled each kilometre: it only
+shows during guidance, at the follow camera's zoom, where that already
+covers the view and the route's cameras near the car are the ones that
+matter.
+
+Loading follows the view too, as on the phone: each reconcile passes the
+region to `CarPlayIdleCameras`, which asks the store for the region's
+coverage area (the phone's: scaled with the span, at least the fetch radius
+and at most 40 km, so at most four whole-degree cells around the centre),
+one request at a time with the newest region waiting, and asks again ten
+seconds after one that left cells unloaded. Proximity detection loads only
+the cell the car is in, so the car's surroundings are also asked for every
+kilometre, within the fetch radius; the store fetches only cells it hasn't
+loaded. The kilometre counts from the last request that left the area
+loaded: one the store dropped (its five-second floor) or that failed is
+retried from the car's position ten seconds later. The
 map draws a puck
 without a route already; it now removes the destination pin when a snapshot
 has none, since the car keeps one map across trips, and hides the puck until

@@ -25,15 +25,14 @@ final class CarPlayPreviewRoute {
         self.drawing = drawing
     }
 
-    /// Adds the route to a snapshot with no guidance: its line, its
-    /// destination pin and its cameras, alongside any cameras already there.
+    /// Adds the route to a snapshot with no guidance: its line and its
+    /// destination pin. The feed adds `drawing.cameras` to the snapshot's
+    /// cameras itself, once per change rather than per fix.
     func apply(to snapshot: inout NavigationSnapshot) {
         guard let drawing, drawing.coordinates.count > 1 else { return }
         snapshot.remainingGeometry = drawing.coordinates
         snapshot.destinationCoordinate = drawing.destination
         snapshot.destinationName = drawing.destinationName
-        let shown = Set(snapshot.cameras.map(\.id))
-        snapshot.cameras += drawing.cameras.filter { !shown.contains($0.id) }
     }
 }
 

@@ -99,6 +99,19 @@ enum CameraMapContent {
         return Content(clusters: clusters)
     }
 
+    /// Whether markers drawn for `old` need redrawing for `new`: the centre
+    /// has moved past half the drawn margin (0.15 of the span each side), or
+    /// the span changed by more than a fifth. Smaller moves stay inside what
+    /// was already drawn.
+    static func needsRecull(from old: MKCoordinateRegion?, to new: MKCoordinateRegion) -> Bool {
+        guard let old else { return true }
+        let shift = (paddingFactor - 0.5) / 2
+        if abs(new.center.latitude - old.center.latitude) > old.span.latitudeDelta * shift { return true }
+        if abs(new.center.longitude - old.center.longitude) > old.span.longitudeDelta * shift { return true }
+        let ratio = new.span.latitudeDelta / max(old.span.latitudeDelta, 1e-9)
+        return ratio > 1.2 || ratio < 1 / 1.2
+    }
+
     /// The area to load cameras for when a map shows `region`: a square
     /// around its centre with a radius scaled to the visible span, at least
     /// `minimumRadiusKm` (the store's fetch radius) and at most

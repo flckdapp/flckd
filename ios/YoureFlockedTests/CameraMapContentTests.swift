@@ -62,4 +62,82 @@ final class CameraMapContentTests: XCTestCase {
         XCTAssertEqual(radiusKm(capped), CameraMapContent.maximumCoverageRadiusKm, accuracy: 0.01)
         XCTAssertLessThanOrEqual(GridCell.covering(capped).count, 4, "at most four whole-degree cells")
     }
+
+    func testMarkersAreRedrawnOnlyOnceTheRegionLeavesWhatWasDrawn() {
+        let base = Self.region
+        func moved(_ latitude: Double, span: Double = 0.1) -> MKCoordinateRegion {
+            MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: latitude, longitude: 0),
+                               span: MKCoordinateSpan(latitudeDelta: span, longitudeDelta: span))
+        }
+        XCTAssertTrue(CameraMapContent.needsRecull(from: nil, to: base))
+        XCTAssertFalse(CameraMapContent.needsRecull(from: base, to: moved(0.005)), "a small move stays inside the margin")
+        XCTAssertTrue(CameraMapContent.needsRecull(from: base, to: moved(0.01)), "past half the margin")
+        XCTAssertFalse(CameraMapContent.needsRecull(from: base, to: moved(0, span: 0.11)))
+        XCTAssertTrue(CameraMapContent.needsRecull(from: base, to: moved(0, span: 0.13)), "zoomed out")
+        XCTAssertTrue(CameraMapContent.needsRecull(from: base, to: moved(0, span: 0.08)), "zoomed in")
+    }
+
+    /// The car's feed joins the loaded cameras with a route's, once each,
+    /// and hands back the same array while neither changes.
+    @MainActor func testTheFeedsCameraUnionIsStableAndHasNoDuplicates() {
+        var union = CarPlayMapFeed.CameraUnion()
+        let loaded = [Self.camera(1, 0, 0), Self.camera(2, 0.01, 0)]
+        let route = [Self.camera(2, 0.01, 0), Self.camera(3, 0.5, 0)]
+        let first = union.of(loaded, route)
+        XCTAssertEqual(first.map(\.id), [1, 2, 3])
+        let again = union.of(loaded, route)
+        first.withUnsafeBufferPointer { a in
+            again.withUnsafeBufferPointer { b in XCTAssertEqual(a.baseAddress, b.baseAddress) }
+        }
+        XCTAssertEqual(union.of(loaded, []).map(\.id), [1, 2])
+    }
+
+    // MARK: - The car map's markers
+
+    @MainActor private static func carMap() -> NavigationMapController {
+        let map = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false, camerasInView: true))
+        map.loadViewIfNeeded()
+        map.view.frame = CGRect(x: 0, y: 0, width: 425, height: 255)
+        map.view.layoutIfNeeded()
+        map.show(region: MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 0.5, longitude: 0.5),
+                                            span: MKCoordinateSpan(latitudeDelta: 2, longitudeDelta: 2)))
+        return map
+    }
+
+    /// The car map draws the cameras in view, not only those within 5 km of
+    /// the car.
+    @MainActor func testTheCarMapDrawsCamerasFarFromTheCar() async throws {
+        let map = Self.carMap()
+        defer { map.stop() }
+        let far = [Self.camera(1, 0, 0), Self.camera(2, 0.2, 0), Self.camera(3, 0, 0.3)]   // 22 and 33 km apart
+        map.update(NavigationSnapshot.idle(location: CLLocation(latitude: 0, longitude: 0), cameras: far))
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(map.shownCameraMarkers.cameras, 3)
+        XCTAssertEqual(map.shownCameraMarkers.clusters, 0)
+    }
+
+    @MainActor func testTheCarMapClustersPastTheThreshold() async throws {
+        let map = Self.carMap()
+        defer { map.stop() }
+        let many = (0..<(CameraMapContent.clusterThreshold + 50)).map {
+            Self.camera(Int64($0), Double($0 % 40) * 0.05, Double($0 / 40) * 0.05)
+        }
+        map.update(NavigationSnapshot.idle(location: CLLocation(latitude: 0, longitude: 0), cameras: many))
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(map.shownCameraMarkers.cameras, 0)
+        XCTAssertGreaterThan(map.shownCameraMarkers.clusters, 0)
+        XCTAssertLessThanOrEqual(map.shownCameraMarkers.clusters,
+                                 Int(CameraMapContent.clusterColumns * CameraMapContent.clusterRows))
+    }
+
+    /// The phone's driving map keeps its 5 km rule.
+    @MainActor func testThePhonesDrivingMapStillDrawsOnlyNearTheCar() async throws {
+        let map = NavigationMapController()
+        map.loadViewIfNeeded()
+        defer { map.stop() }
+        map.update(NavigationSnapshot.idle(location: CLLocation(latitude: 0, longitude: 0),
+                                           cameras: [Self.camera(1, 0.01, 0), Self.camera(2, 0.2, 0)]))
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(map.shownCameraMarkers.cameras, 1)
+    }
 }

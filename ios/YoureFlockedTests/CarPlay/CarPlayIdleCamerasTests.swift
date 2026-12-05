@@ -1,4 +1,5 @@
 import CoreLocation
+import MapKit
 import Observation
 import XCTest
 @testable import YoureFlocked
@@ -148,6 +149,42 @@ final class CarPlayIdleCamerasTests: XCTestCase {
         idle.stop()
     }
 
+    /// What's in view is loaded like the phone's map: the region's coverage
+    /// area, one request at a time, the newest waiting region replacing an
+    /// older one.
+    func testTheVisibleRegionIsLoadedOneRequestAtATimeNewestFirst() async {
+        var areas: [BoundingBox] = []
+        var release: CheckedContinuation<Bool, Never>?
+        var asked = XCTestExpectation(description: "first")
+        let idle = CarPlayIdleCameras(source: { [] }, coverArea: { area in
+            areas.append(area)
+            asked.fulfill()
+            return await withCheckedContinuation { release = $0 }
+        }, minimumRadiusKm: { 5 })
+        func region(_ latitude: Double, span: Double) -> MKCoordinateRegion {
+            MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: latitude, longitude: 0),
+                               span: MKCoordinateSpan(latitudeDelta: span, longitudeDelta: span))
+        }
+        let first = region(0, span: 0.5)
+        idle.cover(visible: first)
+        await fulfillment(of: [asked], timeout: 5)
+        XCTAssertEqual(areas, [CameraMapContent.coverageArea(for: first, minimumRadiusKm: 5)])
+
+        // Two more while the first is loading: only the newest goes next.
+        idle.cover(visible: region(1, span: 0.5))
+        let newest = region(2, span: 0.5)
+        idle.cover(visible: newest)
+        XCTAssertEqual(areas.count, 1, "one request at a time")
+
+        asked = XCTestExpectation(description: "newest")
+        release?.resume(returning: true)
+        await fulfillment(of: [asked], timeout: 5)
+        XCTAssertEqual(areas.count, 2)
+        XCTAssertEqual(areas.last, CameraMapContent.coverageArea(for: newest, minimumRadiusKm: 5))
+        release?.resume(returning: true)
+        idle.stop()
+    }
+
     func testCoverageStepIsAKilometreFromWhereItLastAsked() {
         let origin = fix().coordinate
         XCTAssertTrue(CarPlayIdleCameras.needsCoverage(from: nil, to: origin))
@@ -206,5 +243,42 @@ final class CarPlayIdleFeedTests: XCTestCase {
 
         feed.stop()
         XCTAssertTrue(stopped)
+    }
+
+    /// A previewed route's cameras join the loaded ones, so the whole route's
+    /// cameras are there when it's in view; the region the map shows is
+    /// passed on for loading.
+    func testAPreviewAddsItsRouteCamerasAndTheVisibleRegionIsLoaded() async {
+        let source = IdleSource()
+        source.location = fix()
+        source.cameras = [camera(1), camera(2)]
+        let session = NavigationSessionController(
+            locationManager: LocationManager(), cameraStore: CameraStore(), proximityEngine: ProximityAlertEngine(),
+            liveActivityManager: LiveActivityManager(activityRequestsEnabled: false), routingService: ValhallaRoutingService())
+        let preview = CarPlayPreviewRoute()
+        var covered: [MKCoordinateRegion] = []
+        let feed = CarPlayMapFeed(
+            session: session, location: { source.location }, cameras: { [] }, voiceEnabled: { true },
+            idleCameras: { _ in source.cameras }, coverRegion: { covered.append($0) }, preview: preview)
+        var snapshots: [NavigationSnapshot] = []
+        var expectation = XCTestExpectation(description: "start")
+        feed.start { snapshot in
+            snapshots.append(snapshot)
+            expectation.fulfill()
+        }
+        XCTAssertEqual(snapshots.last?.cameras.map(\.id), [1, 2])
+
+        expectation = XCTestExpectation(description: "preview")
+        preview.show(.init(coordinates: [fix().coordinate, fix(east: 30_000).coordinate], destination: fix(east: 30_000).coordinate,
+                           destinationName: "Test", cameras: [camera(2), camera(3, east: 29_000)]))
+        await fulfillment(of: [expectation], timeout: 5)
+        XCTAssertEqual(snapshots.last?.cameras.map(\.id), [1, 2, 3], "far along the route, once each")
+        XCTAssertEqual(snapshots.last?.remainingGeometry.count, 2)
+
+        let region = MKCoordinateRegion(center: fix().coordinate, span: MKCoordinateSpan(latitudeDelta: 0.3, longitudeDelta: 0.3))
+        feed.visibleRegionChanged(region)
+        XCTAssertEqual(covered.count, 1)
+        XCTAssertEqual(covered.first?.span.latitudeDelta, 0.3)
+        feed.stop()
     }
 }

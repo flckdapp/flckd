@@ -1,12 +1,13 @@
 import CoreLocation
+import MapKit
 
 /// The cameras the car's map shows while no guidance runs: the phone map's
 /// cameras, from the same camera store and through the same camera-type
 /// filter, drawn with the same markers by `NavigationMapController`.
 ///
-/// The phone's map culls to its visible region; the car's map controller
-/// already shows only the cameras within 5 km of the car, reconciled each
-/// kilometre, so this hands over the whole filtered set.
+/// The phone's map culls to its visible region and so does the car's map
+/// controller (`NavigationMapController.Configuration.camerasInView`), so
+/// this hands over the whole filtered set.
 ///
 /// It runs on every fix, so it does no per-fix work over the camera set. The
 /// store's array is compared with the last one first, which is a buffer
@@ -21,6 +22,14 @@ import CoreLocation
 /// request is derived from the position (PRIVACY.md). Proximity detection
 /// asks only for the cell the car is in, so without this the map would show
 /// nothing across a cell boundary 1 km away until the car crossed it.
+///
+/// It also loads what the driver looks at, as the phone's map does: each
+/// time the car map's markers are reconciled for a new region it asks for
+/// the region's coverage area (`CameraMapContent.coverageArea`, scaled with
+/// the span and capped at 40 km), the same whole-degree-cell request.
+/// One request at a time; a newer region waits for it and replaces any
+/// older waiting one, and an area left unloaded is asked for again after
+/// `retryDelay`.
 @MainActor
 final class CarPlayIdleCameras {
 
@@ -36,7 +45,11 @@ final class CarPlayIdleCameras {
     private let source: @MainActor () -> [SurveillanceCamera]
     private let filter: @MainActor () -> CameraTypeFilter
     private let cover: (@MainActor (CLLocationCoordinate2D) async -> Bool)?
+    private let coverArea: (@MainActor (BoundingBox) async -> Bool)?
+    private let minimumRadiusKm: @MainActor () -> Double
     private let now: @MainActor () -> Date
+    private var waitingRegion: MKCoordinateRegion?
+    private var coveringRegion: Task<Void, Never>?
 
     private var lastSource: [SurveillanceCamera] = []
     private var lastFilter: CameraTypeFilter?
@@ -51,25 +64,36 @@ final class CarPlayIdleCameras {
     ///   - filter: the user's camera-type filter.
     ///   - cover: loads the cells around a coordinate and says whether
     ///     they are all loaded now; nil to load nothing.
+    ///   - coverArea: loads the cells an area touches and says whether they
+    ///     are all loaded now; nil to load nothing for the visible region.
+    ///   - minimumRadiusKm: the smallest coverage radius (the store's
+    ///     fetch radius).
     init(
         source: @escaping @MainActor () -> [SurveillanceCamera],
         filter: @escaping @MainActor () -> CameraTypeFilter = { CameraTypeFilter.fromDefaults() },
         cover: (@MainActor (CLLocationCoordinate2D) async -> Bool)? = nil,
+        coverArea: (@MainActor (BoundingBox) async -> Bool)? = nil,
+        minimumRadiusKm: @escaping @MainActor () -> Double = { 5 },
         now: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.source = source
         self.filter = filter
         self.cover = cover
+        self.coverArea = coverArea
+        self.minimumRadiusKm = minimumRadiusKm
         self.now = now
     }
 
     /// Over the app's camera store.
     convenience init(cameraStore: CameraStore) {
-        self.init(source: { cameraStore.cameras }, cover: { coordinate in
-            let area = BoundingBox.around(center: coordinate, radiusKm: cameraStore.fetchRadiusKm)
+        func load(_ area: BoundingBox) async -> Bool {
             await cameraStore.fetchCameras(covering: area)
             return cameraStore.cellsNeedingFetch(GridCell.covering(area)).isEmpty
-        })
+        }
+        self.init(source: { cameraStore.cameras },
+                  cover: { coordinate in await load(BoundingBox.around(center: coordinate, radiusKm: cameraStore.fetchRadiusKm)) },
+                  coverArea: { area in await load(area) },
+                  minimumRadiusKm: { cameraStore.fetchRadiusKm })
     }
 
     func cameras(near location: CLLocation?) -> [SurveillanceCamera] {
@@ -88,6 +112,32 @@ final class CarPlayIdleCameras {
     func stop() {
         covering?.cancel()
         covering = nil
+        coveringRegion?.cancel()
+        coveringRegion = nil
+        waitingRegion = nil
+    }
+
+    /// Loads the cameras for what the car map shows.
+    func cover(visible region: MKCoordinateRegion) {
+        waitingRegion = region
+        coverWaitingRegion()
+    }
+
+    private func coverWaitingRegion() {
+        guard let coverArea, coveringRegion == nil, let region = waitingRegion else { return }
+        waitingRegion = nil
+        let area = CameraMapContent.coverageArea(for: region, minimumRadiusKm: minimumRadiusKm())
+        coveringRegion = Task { @MainActor [weak self] in
+            let loaded = await coverArea(area)
+            guard let self, !Task.isCancelled else { return }
+            if !loaded {
+                do { try await Task.sleep(for: .seconds(Self.retryDelay)) } catch { return }
+                guard !Task.isCancelled else { return }
+                if self.waitingRegion == nil { self.waitingRegion = region }
+            }
+            self.coveringRegion = nil
+            self.coverWaitingRegion()
+        }
     }
 
     static func needsCoverage(from anchor: CLLocationCoordinate2D?, to here: CLLocationCoordinate2D) -> Bool {
