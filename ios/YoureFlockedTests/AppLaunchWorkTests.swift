@@ -106,6 +106,16 @@ final class SpeechForegroundTests: XCTestCase {
         XCTAssertEqual(state.set(.carPlay, active: false), false)
     }
 
+    /// The Dashboard shows the app's map while the main car screen shows
+    /// another app: still foreground until the Dashboard goes too.
+    func testTheDashboardKeepsSpeechInTheForeground() {
+        var state = SpeechForeground()
+        XCTAssertEqual(state.set(.carPlay, active: true), true)
+        XCTAssertNil(state.set(.carPlayDashboard, active: true))
+        XCTAssertNil(state.set(.carPlay, active: false))
+        XCTAssertEqual(state.set(.carPlayDashboard, active: false), false)
+    }
+
     func testACarPlayOnlyLaunchIsForegroundWhileTheCarShowsTheApp() {
         var state = SpeechForeground()
         XCTAssertEqual(state.set(.carPlay, active: true), true)

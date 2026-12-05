@@ -105,18 +105,20 @@ final class ObservedValue<Value: Equatable & Sendable> {
     }
 }
 
-/// Whether live speech counts as in the foreground: while either the
-/// phone's window or the car's screen is active.
+/// Whether live speech counts as in the foreground: while the phone's
+/// window, the car's screen or the car's Dashboard map is active.
 ///
 /// `PhononSpeechService.setForeground` used to follow the phone's
 /// `scenePhase` alone. With the car's scene in the foreground and the phone
 /// locked, the phone reported background and switched speech to its
 /// background mode (no model load, renders only if already loaded) although
-/// the app was in the foreground on the car.
+/// the app was in the foreground on the car. The Dashboard counts too: iOS
+/// makes the app active while the Dashboard shows its map, phone locked or
+/// not (measured on CarPlay Simulator, iOS 27.2).
 struct SpeechForeground {
 
     enum Scene: Hashable {
-        case phone, carPlay
+        case phone, carPlay, carPlayDashboard
     }
 
     private var active = Set<Scene>()

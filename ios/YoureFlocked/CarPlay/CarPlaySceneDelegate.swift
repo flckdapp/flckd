@@ -120,6 +120,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         self.cameraAlerts = cameraAlerts
         cameraAlerts.start()
         tripFlow.start()
+        // A Dashboard shortcut may be what brought this scene up.
+        CarPlayShortcutRequests.shared.perform = { [weak self] shortcut in self?.performShortcut(shortcut) }
+        CarPlayShortcutRequests.shared.deliver()
         #if DEBUG
         installButtonScriptTrigger()
         #endif
@@ -136,6 +139,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         #if DEBUG
         removeButtonScriptTrigger()
         #endif
+        CarPlayShortcutRequests.shared.perform = nil
         guidance?.onNavigatingChange = nil
         guidance?.onVoiceChange = nil
         guidance?.stop()
@@ -174,6 +178,24 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         AppServices.shared.sceneActivityChanged(.carPlay, active: true)
+        CarPlayShortcutRequests.shared.deliver()
+    }
+
+    // MARK: - Dashboard Shortcuts
+
+    /// The URL a Dashboard shortcut opens to bring this screen forward
+    /// (`CarPlayShortcutRequests`). The press itself waits in memory.
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        guard URLContexts.contains(where: { CarPlayShortcutRequests.isShortcutURL($0.url) }) else { return }
+        CarPlayShortcutRequests.shared.deliver()
+    }
+
+    /// The Dashboard hides its buttons during guidance; a press that raced
+    /// guidance starting is dropped.
+    private func performShortcut(_ shortcut: CarPlayDashboardShortcut) {
+        guard !isNavigating else { return }
+        if isPanning { endPanning() }
+        tripFlow?.perform(shortcut)
     }
 
     func sceneWillResignActive(_ scene: UIScene) {

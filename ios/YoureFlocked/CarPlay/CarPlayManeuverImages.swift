@@ -19,6 +19,21 @@ enum CarPlayManeuverImages {
     /// `CPManeuver.h`: text attachments are at most 64 x 25 points.
     static let attachmentMaximum = CGSize(width: 64, height: 25)
 
+    /// `CPDashboardButton.h`: the image is at most 30 x 30 points.
+    static let dashboardButtonSize = CGSize(width: 30, height: 30)
+
+    /// A Dashboard shortcut button's glyph, light and dark like the
+    /// maneuver arrows.
+    static func dashboardSymbol(_ name: String, scale: CGFloat) -> UIImage? {
+        adaptive(size: dashboardButtonSize, scale: scale) { color, bounds in
+            let configuration = UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)
+            guard let glyph = UIImage(systemName: name, withConfiguration: configuration)?
+                .withTintColor(color, renderingMode: .alwaysOriginal) else { return false }
+            glyph.draw(in: fit(glyph.size, in: bounds.insetBy(dx: 2, dy: 2)))
+            return true
+        }
+    }
+
     /// A maneuver arrow, light and dark.
     static func symbol(_ name: String, scale: CGFloat) -> UIImage? {
         adaptive(size: symbolSize, scale: scale) { color, bounds in

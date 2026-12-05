@@ -59,6 +59,13 @@ import UIKit
         didSet { if obscuredInsets != oldValue { view.setNeedsLayout() } }
     }
 
+    /// The scene showing the map, for a host whose window can't name it.
+    /// The CarPlay Dashboard's window is a plain `UIWindow` in a
+    /// `CPTemplateApplicationDashboardScene`, which is not a window scene, so
+    /// its `windowScene` is nil. Set it before the view enters the window;
+    /// nil (the phone, the car's `CPWindow`) uses the window's own scene.
+    weak var hostingScene: UIScene?
+
     /// Which way the map faces while following. Heading-up (the phone's only
     /// mode for now) by default. Changing it while following blends to the
     /// new tilt and heading over the recenter time; changing it while the
@@ -214,7 +221,7 @@ import UIKit
             self.link = link
             linkScreen = window.screen
         }
-        if let scene = Self.scene(of: window) {
+        if let scene = scene(of: window) {
             // Pause with the scene that shows the map, not the whole app:
             // CarPlay's scene stays in the foreground while the phone is locked.
             sceneObservers.append(NotificationCenter.default.addObserver(
@@ -242,10 +249,11 @@ import UIKit
             ?? CADisplayLink(target: self, selector: #selector(renderFrame))
     }
 
-    /// The scene the window belongs to: a `CPWindow` names its CarPlay scene
-    /// through `templateApplicationScene`, any other window through
-    /// `windowScene`.
-    private static func scene(of window: UIWindow) -> UIScene? {
+    /// The scene the window belongs to: the host's `hostingScene` if it
+    /// named one, else a `CPWindow`'s CarPlay scene through
+    /// `templateApplicationScene`, else the window's `windowScene`.
+    private func scene(of window: UIWindow) -> UIScene? {
+        if let hostingScene { return hostingScene }
         if let car = window as? CPWindow { return car.templateApplicationScene }
         return window.windowScene
     }
@@ -278,7 +286,7 @@ import UIKit
             link?.isPaused = true
             return
         }
-        link?.isPaused = Self.scene(of: window)?.activationState == .background
+        link?.isPaused = scene(of: window)?.activationState == .background
     }
 
     /// Stops the display link and releases the controller from it. The map

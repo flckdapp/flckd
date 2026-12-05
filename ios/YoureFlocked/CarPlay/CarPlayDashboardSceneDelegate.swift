@@ -1,0 +1,227 @@
+import CarPlay
+import Observation
+import os
+import UIKit
+
+/// The CarPlay Dashboard scene: the app's map in the Dashboard's map card,
+/// and two shortcut buttons while no guidance runs.
+///
+/// Named in Info.plist's scene manifest under
+/// `CPTemplateApplicationDashboardSceneSessionRoleApplication`, with
+/// `CPSupportsDashboardNavigationScene` set. Without them CarPlay fills the
+/// Dashboard's map card with another navigation app's map and shows this
+/// app's guidance only as a notification banner.
+///
+/// Apple's guide: the window draws only the map; when guidance runs through
+/// `CPNavigationSession` (`CarPlayGuidanceSession`, on the main scene)
+/// CarPlay draws the maneuvers on the card itself, and the buttons sit where
+/// the guidance goes while the app isn't navigating.
+///
+/// It connects and disconnects independently of the main CarPlay scene, in
+/// either order, and may be the only scene: CarPlay can launch the app for
+/// the Dashboard alone, with the phone locked. So it asks for the launch work
+/// itself, and builds its own map controller and feed over
+/// `AppServices.shared`, with its own display link on the car's screen.
+@MainActor
+final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDashboardSceneDelegate {
+
+    private static let log = Logger(subsystem: "io.vws.app.flckd", category: "carplay")
+
+    private var mapViewController: CarPlayDashboardMapViewController?
+    private weak var dashboardScene: CPTemplateApplicationDashboardScene?
+    private weak var dashboardController: CPDashboardController?
+    private var shortcuts: [CarPlayDashboardShortcut] = []
+    private var observationGeneration = 0
+
+    // MARK: - Scene
+
+    func templateApplicationDashboardScene(
+        _ templateApplicationDashboardScene: CPTemplateApplicationDashboardScene,
+        didConnect dashboardController: CPDashboardController,
+        to window: UIWindow
+    ) {
+        #if DEBUG
+        CarPlayLaunchLog.dashboardConnected(templateApplicationDashboardScene, window: window)
+        #endif
+        // The Dashboard can be all of CarPlay the app is asked for.
+        Task { await AppServices.shared.startLaunchWork() }
+        let map = CarPlayDashboardMapViewController(
+            feed: CarPlayMapFeed(services: AppServices.shared), scene: templateApplicationDashboardScene)
+        window.rootViewController = map
+        mapViewController = map
+        dashboardScene = templateApplicationDashboardScene
+        self.dashboardController = dashboardController
+        shortcuts = []
+        AppServices.shared.tripPlanner.reloadRecents()
+        followRecents()
+    }
+
+    func templateApplicationDashboardScene(
+        _ templateApplicationDashboardScene: CPTemplateApplicationDashboardScene,
+        didDisconnect dashboardController: CPDashboardController,
+        from window: UIWindow
+    ) {
+        #if DEBUG
+        CarPlayLaunchLog.event("carplay.dashboard.didDisconnect")
+        #endif
+        observationGeneration += 1
+        dashboardController.shortcutButtons = []
+        mapViewController?.stop()
+        mapViewController = nil
+        window.rootViewController = nil
+        self.dashboardController = nil
+        dashboardScene = nil
+        shortcuts = []
+        AppServices.shared.sceneActivityChanged(.carPlayDashboard, active: false)
+    }
+
+    // MARK: - Scene Activity
+
+    /// iOS makes the app active while the Dashboard shows its map, so live
+    /// speech may load as it does with the car's main screen showing it
+    /// (`SpeechForeground`).
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        AppServices.shared.sceneActivityChanged(.carPlayDashboard, active: true)
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        AppServices.shared.sceneActivityChanged(.carPlayDashboard, active: false)
+    }
+
+    /// Where the Dashboard's own URL lands, if CarPlay delivers it here
+    /// rather than to the main scene: the press is handed to the main scene
+    /// either way.
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        guard URLContexts.contains(where: { CarPlayShortcutRequests.isShortcutURL($0.url) }) else { return }
+        CarPlayShortcutRequests.shared.deliver()
+    }
+
+    // MARK: - Shortcut Buttons
+
+    /// Rebuilds the buttons whenever the most recent destination changes,
+    /// read inside observation like `CarPlayMapFeed` reads the session.
+    private func followRecents() {
+        guard dashboardController != nil else { return }
+        observationGeneration += 1
+        let current = observationGeneration
+        let planner = AppServices.shared.tripPlanner
+        let wanted = withObservationTracking {
+            CarPlayDashboardShortcut.available(recents: planner.recents)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.observationGeneration == current else { return }
+                self.followRecents()
+            }
+        }
+        guard wanted != shortcuts else { return }
+        shortcuts = wanted
+        let scale = dashboardScene?.dashboardWindow.screen.scale ?? 2
+        dashboardController?.shortcutButtons = wanted.compactMap { button(for: $0, scale: scale) }
+    }
+
+    /// `CPDashboardButton.h`: a button with no image or an empty title isn't
+    /// shown.
+    private func button(for shortcut: CarPlayDashboardShortcut, scale: CGFloat) -> CPDashboardButton? {
+        guard let image = CarPlayManeuverImages.dashboardSymbol(shortcut.symbolName, scale: scale),
+              shortcut.titleVariants.contains(where: { !$0.isEmpty }) else { return nil }
+        return CPDashboardButton(titleVariants: shortcut.titleVariants, subtitleVariants: shortcut.subtitleVariants,
+                                 image: image) { [weak self] _ in
+            self?.pressed(shortcut)
+        }
+    }
+
+    /// Records the press for the main scene, then asks CarPlay to bring the
+    /// main scene forward.
+    private func pressed(_ shortcut: CarPlayDashboardShortcut) {
+        #if DEBUG
+        CarPlayLaunchLog.event("carplay.dashboard.shortcut", "kind=\(shortcut.logName)")
+        #endif
+        let requests = CarPlayShortcutRequests.shared
+        guard let scene = dashboardScene, let url = CarPlayShortcutRequests.url else { return }
+        requests.request(shortcut)
+        scene.open(url, options: nil) { opened in
+            Task { @MainActor in
+                if opened {
+                    // If the main scene is already in front, nothing else
+                    // will prompt it.
+                    requests.deliver()
+                } else {
+                    Self.log.error("carplay dashboard shortcut: main scene not opened")
+                    requests.cancel()
+                }
+            }
+        }
+    }
+}
+
+#if DEBUG
+private extension CarPlayDashboardShortcut {
+    /// For the launch log: the kind only, never a destination.
+    var logName: String {
+        switch self {
+        case .destinations: return "destinations"
+        case .recent: return "recent"
+        }
+    }
+}
+#endif
+
+/// The Dashboard window's root view controller: the driving map and nothing
+/// else, like `CarPlayMapViewController` but with no buttons to keep clear
+/// of and no way to move it, so it always follows the car, heading-up, in
+/// the detailed view (Apple's guide asks the same of the instrument
+/// cluster's map: minimal, detailed, heading up).
+///
+/// MapKit keeps the car in the middle of the window's safe area, which is
+/// where CarPlay leaves room for the card's guidance or buttons. Light and
+/// dark come from the window's traits: unlike the main scene, the Dashboard
+/// scene reports no content style.
+///
+/// Call `stop()` when the scene disconnects: the map's display link retains
+/// the map controller.
+@MainActor
+final class CarPlayDashboardMapViewController: UIViewController {
+
+    let map = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
+    private let feed: CarPlayMapFeed
+
+    /// - Parameter scene: the Dashboard scene, whose activation pauses and
+    ///   resumes the map's display link (its window can't name it).
+    init(feed: CarPlayMapFeed, scene: UIScene?) {
+        self.feed = feed
+        super.init(nibName: nil, bundle: nil)
+        map.hostingScene = scene
+        map.orientation = .headingUp
+        map.framing = .detailed
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(map)
+        map.view.frame = view.bounds
+        map.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(map.view)
+        map.didMove(toParent: self)
+        feed.start { [weak self] snapshot in self?.map.update(snapshot) }
+    }
+
+    /// Stops the feed and the map's display link. The controller can't be
+    /// shown again after this.
+    func stop() {
+        feed.stop()
+        map.stop()
+    }
+
+    #if DEBUG
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let style = view.traitCollection.userInterfaceStyle
+        CarPlayLaunchLog.dashboardLayout(
+            "bounds=\(view.bounds) viewSafe=\(view.safeAreaInsets) window=\(view.window?.bounds ?? .zero) "
+            + "style=\(style == .dark ? "dark" : style == .light ? "light" : "unspecified") "
+            + "focus=\(map.focusOnMap) mapFrame=\(map.mapViewFrame)")
+    }
+    #endif
+}

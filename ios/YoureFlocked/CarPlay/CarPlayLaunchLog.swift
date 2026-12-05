@@ -39,6 +39,17 @@ enum CarPlayLaunchLog {
 
     private static var lastLayout = ""
 
+    /// The Dashboard map's layout, logged when it changes: bounds, safe
+    /// area (what CarPlay keeps for the card's guidance or buttons), the
+    /// window's light or dark style and where the car is drawn.
+    static func dashboardLayout(_ text: String) {
+        guard text != lastDashboardLayout else { return }
+        lastDashboardLayout = text
+        event("carplay.dashboard.layout", text)
+    }
+
+    private static var lastDashboardLayout = ""
+
     /// Every CarPlay touch gesture report, so a real drag, pinch or turn
     /// shows whether CarPlay sends totals or steps. Drags turned out to be
     /// steps; pinch scale and rotation are still to confirm.
@@ -171,6 +182,10 @@ enum CarPlayLaunchLog {
         event("carplay.didDisconnect", describe(scene))
     }
 
+    static func dashboardConnected(_ scene: CPTemplateApplicationDashboardScene, window: UIWindow) {
+        event("carplay.dashboard.didConnect", describe(scene) + " " + describe(window))
+    }
+
     // MARK: - Formatting
 
     private static func describe(_ scene: UIScene) -> String {
@@ -183,7 +198,7 @@ enum CarPlayLaunchLog {
 
     /// Whether the car window's screen is the car's: its idiom, whether it is
     /// the phone window's screen, and its size.
-    private static func describe(_ window: CPWindow) -> String {
+    private static func describe(_ window: UIWindow) -> String {
         let screen = window.screen
         let phoneScreen = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen
         let same = phoneScreen.map { $0 === screen ? "yes" : "no" } ?? "noPhoneScene"

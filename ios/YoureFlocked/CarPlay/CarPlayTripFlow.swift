@@ -129,6 +129,36 @@ final class CarPlayTripFlow {
         previewRoute.show(nil)
     }
 
+    // MARK: - Dashboard shortcuts
+
+    /// Whether a Dashboard shortcut acts in `phase`: only while browsing.
+    /// In any other phase the screen the shortcut brought forward already
+    /// shows the trip in hand, which is what the driver should see.
+    static func acceptsShortcut(in phase: CarPlayTripPhase) -> Bool {
+        phase == .browsing
+    }
+
+    /// Runs a Dashboard shortcut (`CarPlayDashboardSceneDelegate`) on this
+    /// screen: the destination list over the map, or planning to a recent
+    /// destination as if picked in that list.
+    func perform(_ shortcut: CarPlayDashboardShortcut) {
+        guard running, Self.acceptsShortcut(in: phase) else { return }
+        switch shortcut {
+        case .destinations:
+            guard let interfaceController else { return }
+            if interfaceController.templates.count > 1 {
+                interfaceController.popToRootTemplate(animated: false) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in self?.destinations?.show() }
+                }
+            } else {
+                destinations?.show()
+            }
+        case .recent(let recent):
+            let planner = self.planner
+            plan { await planner.selectRecent(recent) }
+        }
+    }
+
     /// Pops back to the map and runs a planner request picked in a list.
     /// `Task.immediate` applies the planner's busy state in this turn, so
     /// the map shows Routing… as the list goes.

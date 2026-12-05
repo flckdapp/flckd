@@ -386,6 +386,51 @@ final class CarPlaySceneSetupTests: XCTestCase {
         XCTAssertTrue(delegateClass.conforms(to: CPMapTemplateDelegate.self))
     }
 
+    /// The Dashboard: declared supported, and its entry naming a class that
+    /// exists and is a Dashboard scene delegate. Without both, CarPlay puts
+    /// another navigation app's map on the Dashboard.
+    func testSceneManifestDeclaresTheDashboardScene() throws {
+        let manifest = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any])
+        XCTAssertEqual(manifest["CPSupportsDashboardNavigationScene"] as? Bool, true)
+        let configurations = try XCTUnwrap(manifest["UISceneConfigurations"] as? [String: [[String: String]]])
+        let dashboard = try XCTUnwrap(configurations["CPTemplateApplicationDashboardSceneSessionRoleApplication"]?.first)
+        XCTAssertEqual(dashboard["UISceneClassName"], "CPTemplateApplicationDashboardScene")
+        let delegateName = try XCTUnwrap(dashboard["UISceneDelegateClassName"])
+        let delegateClass: AnyClass = try XCTUnwrap(NSClassFromString(delegateName), delegateName)
+        XCTAssertTrue(delegateClass === CarPlayDashboardSceneDelegate.self)
+        XCTAssertTrue(delegateClass.conforms(to: CPTemplateApplicationDashboardSceneDelegate.self))
+    }
+
+    /// The scheme a Dashboard shortcut opens is the app's own.
+    func testTheShortcutURLSchemeIsRegistered() throws {
+        let types = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]])
+        let schemes = types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+        XCTAssertEqual(schemes, [CarPlayShortcutRequests.scheme])
+        let url = try XCTUnwrap(CarPlayShortcutRequests.url)
+        XCTAssertTrue(CarPlayShortcutRequests.isShortcutURL(url))
+    }
+
+    func testDashboardMapAlwaysFollowsHeadingUpWithoutChromeAndStops() {
+        let feed = makeIdleFeed(FixSource())
+        let controller = CarPlayDashboardMapViewController(feed: feed, scene: nil)
+        defer { controller.stop() }
+        controller.view.frame = CGRect(x: 0, y: 0, width: 300, height: 200)
+        controller.view.layoutIfNeeded()
+        XCTAssertTrue(feed.isRunning)
+        XCTAssertFalse(controller.map.configuration.showsCompass)
+        XCTAssertFalse(controller.map.configuration.observesTouches)
+        XCTAssertTrue(controller.map.isFollowing)
+        XCTAssertEqual(controller.map.orientation, .headingUp)
+        XCTAssertEqual(controller.map.framing, .detailed)
+        // Nothing of its own covers the map; MapKit follows the safe area.
+        XCTAssertEqual(controller.map.obscuredInsets, .zero)
+        XCTAssertEqual(controller.overrideUserInterfaceStyle, .unspecified)
+
+        controller.stop()
+        XCTAssertFalse(feed.isRunning)
+        XCTAssertFalse(controller.map.isDisplayLinkRunning)
+    }
+
     func testCarPlayMapFollowsTheCarsContentStyleAndHostsAMapWithoutChrome() {
         let feed = makeIdleFeed(FixSource())
         let controller = CarPlayMapViewController(feed: feed)

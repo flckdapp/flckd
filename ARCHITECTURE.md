@@ -82,6 +82,8 @@ ios/
       CarPlayTripFlow.swift           destination, trip preview and Go on the car, following TripPlanner
       CarPlayDestinations.swift       the Destination list: search, nearby categories, recents
       CarPlayTripText.swift           pure car wording, trip phases, bar and list-limit rules
+      CarPlayDashboardSceneDelegate.swift  the Dashboard scene: its map card and shortcut buttons
+      CarPlayDashboardShortcuts.swift the shortcut buttons, and handing a press to the main CarPlay scene
       CarPlayLaunchLog.swift          debug only: launch and scene order, for checking how CarPlay starts the app
     Models/
       SurveillanceCamera.swift      core model, parses OSM tags
@@ -945,13 +947,20 @@ the phone while guidance runs, and the car's position and the nearby cameras
 when it doesn't. While guidance runs the car also has the turn card, lanes, trip
 estimates, the voice button and End. A destination can be picked, its route
 choices previewed, the avoidance level changed and guidance started from the
-car alone, with the phone's window never opened.
+car alone, with the phone's window never opened. The CarPlay Dashboard shows
+the app's map, with two shortcut buttons while no guidance runs, and the
+Live Activity has a layout of its own there.
 
-**Scenes.** Info.plist declares a static scene manifest with two roles. The
+**Scenes.** Info.plist declares a static scene manifest with three roles. The
 phone's `UIWindowSceneSessionRoleApplication` entry names no delegate, so
 SwiftUI's `WindowGroup` keeps the phone window. The
 `CPTemplateApplicationSceneSessionRoleApplication` entry names
-`CarPlaySceneDelegate`. `UIApplicationSupportsMultipleScenes` is true:
+`CarPlaySceneDelegate`, and the
+`CPTemplateApplicationDashboardSceneSessionRoleApplication` entry names
+`CarPlayDashboardSceneDelegate` (see Dashboard below), with
+`CPSupportsDashboardNavigationScene` set. Info.plist is a checked-in file
+(`GENERATE_INFOPLIST_FILE` is off and `project.yml` has no `info:` block), so
+XcodeGen doesn't rewrite it. `UIApplicationSupportsMultipleScenes` is true:
 Apple's CarPlay Simulator troubleshooting lists "supports multiple scenes"
 as a requirement, and with false UIKit never creates more than one scene, so
 the car and the phone couldn't both have one.
@@ -1346,6 +1355,66 @@ What follows from that:
   reconnecting, `CarPlayGuidanceMachine` sees guidance running and an idle
   car and begins the car's session again, as for any connect mid-trip.
 
+- iOS makes the app active while the CarPlay Dashboard shows its map,
+  phone locked or not (measured on CarPlay Simulator: `app=active` with only
+  the Dashboard scene in the foreground). So the Dashboard counts for
+  `SpeechForeground` like the car's main screen, `LocalValhallaEngine`
+  isn't torn down while it shows, and camera notifications are suppressed
+  as in the foreground; the main scene's `CPNavigationAlert` banner is the
+  car's warning then.
+- `CPMapTemplateDelegate` is declared main-actor, but CarPlay asks
+  `mapTemplate(_:shouldShowNotificationFor:)` from a background XPC queue
+  when a trip starts while the main scene is in the background, as it is
+  with the Dashboard in front. Swift's main-actor check stopped the app
+  there. The banner and display-style questions are `nonisolated` and read
+  only the maneuver or alert they are given.
+
+**Dashboard.** Without a Dashboard scene CarPlay fills the Dashboard's map
+card with another navigation app's map (whichever last declared one) and
+shows this app's guidance only as a notification banner along the bottom.
+`CarPlayDashboardSceneDelegate` puts the app's own map there:
+`CarPlayDashboardMapViewController` hosts a second `NavigationMapController`
+fed by its own `CarPlayMapFeed` over the same services, so it draws the
+same route, puck and cameras as the main car map. It has no buttons, gets
+no touches, and always follows the car heading-up in the detailed view
+(Apple asks the same of an instrument cluster map). Its display link is
+made for the Dashboard window's screen, and pauses with the Dashboard
+scene, which the controller is told through `hostingScene` because the
+Dashboard's plain `UIWindow` has no `windowScene` (the scene isn't a
+`UIWindowScene`). Measured at the owner's CarPlay Simulator layout, the
+window is the whole map card with no safe-area insets: CarPlay puts the
+guidance and the shortcut buttons in a separate card beside it, not over
+the map. The Dashboard scene reports no content style, so the map follows
+the window's own light or dark traits.
+
+The scene connects and disconnects independently of the main CarPlay
+scene, in either order, and CarPlay launches the app for it alone with the
+phone locked (seen in the launch log: the Dashboard scene first and the
+main scene a few hundred milliseconds later, both in the background). It
+therefore asks for `AppServices.startLaunchWork()` itself, and on
+disconnect stops its feed and display link and clears its buttons.
+
+During guidance CarPlay draws the maneuvers on the Dashboard itself from
+the main scene's `CPNavigationSession` (Apple's guide: "CarPlay
+automatically displays maneuver information"); the app draws only the map.
+While no guidance runs, `CPDashboardController.shortcutButtons` holds two
+buttons (`CarPlayDashboardShortcut`): Destination, which opens the
+destination list, and the most recent destination, which plans to it and
+shows the trip preview. They follow `TripPlanner.recents` through
+observation. CarPlay hides them during navigation by itself.
+
+A button can't show a template: the Dashboard scene has no interface
+controller. Apple documents no call for this; Organic Maps and OsmAnd open a
+URL in the app's own scheme from the Dashboard scene
+(`UIScene.open(_:options:completionHandler:)`), which brings the main CarPlay
+screen forward. The app registers its bundle identifier as its URL scheme
+(`CFBundleURLTypes`) and opens `io.vws.app.flckd://carplay`. The URL names no
+place: the press waits in memory (`CarPlayShortcutRequests`) and the main
+scene runs it when the URL arrives, when it becomes active, or when it
+connects, whichever comes first, and only while browsing; a press nobody
+takes lapses after 20 seconds. The phone's SwiftUI window ignores the URL
+if anything else opens it.
+
 **Live Activity in CarPlay.** CarPlay (iOS 26 and later) shows Live
 Activities on the Dashboard in the small activity family, the size Apple
 Watch's Smart Stack uses (Apple lists 240 x 78, 240 x 100 and 170 x 78
@@ -1359,13 +1428,17 @@ on the Dashboard. CarPlay turns off buttons in it, so it has none. The
 payload is unchanged. Where CarPlay places the card, and any guidance
 banner it draws over it, are CarPlay's layout, not the app's.
 
-**Not built yet.** The Dashboard and instrument cluster scenes.
+**Not built yet.** The instrument cluster scene. The app already provides
+the cluster and head-up display's metadata
+(`mapTemplateShouldProvideNavigationMetadata`).
 
 Debug builds log the launch order under unified logging category `launch`
 (`CarPlayLaunchLog`): `App.init`, `AppServices`, `didFinishLaunching`, every
 scene's connection and activation changes, the app-wide notifications, the
-car window's screen, and the car map's layout (bounds, safe area, button
-guide, insets, map frame) whenever it changes. The same lines go to
+car window's screen, the car map's layout (bounds, safe area, button
+guide, insets, map frame) whenever it changes, and the same for the
+Dashboard's map (`carplay.dashboard.*`, with each shortcut press by kind
+only). The same lines go to
 `Library/Caches/carplay-launch.log` in the app's container, because an app
 the car launched on a locked phone has no console:
 `xcrun devicectl device copy from --domain-type appDataContainer
