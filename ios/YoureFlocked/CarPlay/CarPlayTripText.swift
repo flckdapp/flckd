@@ -77,53 +77,56 @@ enum CarPlayTripText {
 
     /// What a choice is measured against.
     enum ChoiceContext: Equatable {
-        /// The planner's pick. "Avoids N of M" compares it with the plan's
-        /// corridor, as the phone's summary does, and is shown only with no
-        /// camera filter, since the corridor count covers every type.
-        case pick(corridorCameras: Int, filterIsAll: Bool)
-        /// Another route. Its cameras may lie outside the plan's corridor,
-        /// so it is compared with the pick instead: time and cameras more or
-        /// fewer.
+        /// The planner's pick.
+        case pick
+        /// Another route, compared with the pick: time and cameras more or
+        /// fewer. Its cameras may lie outside the plan's corridor, so no
+        /// "Avoids N of M" is claimed for it.
         case alternative(secondsVersusPick: Double, camerasVersusPick: Int)
     }
 
-    /// A route choice's text, longest variant first. The time and camera
-    /// count lead, because before iOS 27 the panel shows no per-choice
-    /// estimates, and the cameras are why a driver picks one route over
-    /// another here.
+    /// A route choice's text, longest variant first, each fact once.
+    ///
+    /// `CPTrip.h`: the summary is the choice's title ("Via I-280 S"), the
+    /// additional information its detail ("Fastest Route"), and the
+    /// selection summary what shows while it is selected, beside the trip's
+    /// own estimates (`updateEstimates`), which already give time and
+    /// distance. From iOS 27 each choice also carries its own travel
+    /// estimates, which the route list shows, so the time and distance leave
+    /// the text there (`systemShowsEstimates`).
+    ///
+    /// - Title: time and cameras ("19 min · 3 cameras"); cameras only when the
+    ///   system shows the time.
+    /// - Detail: distance and main road ("12.5 mi · via Main St") for the
+    ///   pick; for an alternative, how it compares ("8 min faster · 3 more
+    ///   cameras").
+    /// - Selected: distance and main road, never the title's facts again.
     ///
     /// - Parameters:
-    ///   - cameras: cameras that can see the route, after the user's camera
-    ///     filter, as the phone's Cameras stat counts them.
+    ///   - cameras: cameras on the route after the user's camera filter, as
+    ///     the phone's Cameras stat counts them.
     ///   - road: the road most of the route follows, if known.
-    static func choice(cameras: Int, time: String, distance: String, road: String?, level: AvoidanceLevel,
-                       context: ChoiceContext) -> ChoiceText {
+    static func choice(cameras: Int, time: String, distance: String, road: String?, context: ChoiceContext,
+                       systemShowsEstimates: Bool = false) -> ChoiceText {
         let count = cameraCount(cameras)
-        let via = road.map { "Via \($0)" }
+        let via = road.map { "via \($0)" }
+        let routeFacts = systemShowsEstimates
+            ? unique([via.map(capitalized) ?? "", ""])
+            : unique([[distance, via].compactMap { $0 }.joined(separator: " \u{00B7} "), distance])
+        let summary = systemShowsEstimates ? [count] : ["\(time) \u{00B7} \(count)", count]
         let additional: [String]
         switch context {
-        case let .pick(corridor, filterIsAll):
-            let avoided = filterIsAll && corridor > 0 ? "Avoids \(max(0, corridor - cameras)) of \(corridor)" : nil
-            let levelText = "\(level.label) avoidance"
-            additional = unique([
-                [via, avoided, levelText].compactMap { $0 }.joined(separator: " \u{00B7} "),
-                [avoided, levelText].compactMap { $0 }.joined(separator: " \u{00B7} "),
-                levelText,
-            ])
+        case .pick:
+            additional = routeFacts
         case let .alternative(seconds, cameraDifference):
             let versusTime = timeComparison(seconds)
-            let versusCameras = cameraComparison(cameraDifference)
-            additional = unique([
-                [via, versusTime, versusCameras].compactMap { $0 }.joined(separator: " \u{00B7} "),
-                "\(versusTime) \u{00B7} \(versusCameras)",
-                versusTime,
-            ])
+            additional = unique(["\(versusTime) \u{00B7} \(cameraComparison(cameraDifference))", versusTime])
         }
-        return ChoiceText(
-            summary: ["\(time) \u{00B7} \(count) \u{00B7} \(distance)", "\(time) \u{00B7} \(count)", time],
-            additional: additional,
-            selection: ["\(count) \u{00B7} \(time)", count]
-        )
+        return ChoiceText(summary: summary, additional: additional, selection: routeFacts)
+    }
+
+    private static func capitalized(_ text: String) -> String {
+        text.prefix(1).uppercased() + text.dropFirst()
     }
 
     /// "4 min faster", "2 min slower", "Same time" (under half a minute).

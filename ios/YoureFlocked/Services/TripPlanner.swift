@@ -75,8 +75,6 @@ struct RouteChoice: Identifiable {
 
     var distanceMeters: Double { plan.route.distanceKm * 1000 }
     var timeSeconds: Double { plan.route.timeSeconds }
-    /// The cameras the plan's corridor held, as in the phone's summary.
-    var corridorCameraCount: Int { plan.totalCount }
 }
 
 // MARK: - Trip Planner

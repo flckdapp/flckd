@@ -60,36 +60,52 @@ final class CarPlayTripTests: XCTestCase {
         XCTAssertEqual(CarPlayTripText.cameraCount(4), "4 cameras")
     }
 
-    func testThePicksTextLeadsWithTimeAndCameras() {
-        let text = CarPlayTripText.choice(cameras: 2, time: "25 min", distance: "12 mi", road: "Test Road", level: .balanced,
-                                          context: .pick(corridorCameras: 14, filterIsAll: true))
-        XCTAssertEqual(text.summary, ["25 min \u{00B7} 2 cameras \u{00B7} 12 mi", "25 min \u{00B7} 2 cameras", "25 min"])
-        XCTAssertEqual(text.additional, ["Via Test Road \u{00B7} Avoids 12 of 14 \u{00B7} Balanced avoidance",
-                                         "Avoids 12 of 14 \u{00B7} Balanced avoidance", "Balanced avoidance"])
-        XCTAssertEqual(text.selection, ["2 cameras \u{00B7} 25 min", "2 cameras"])
+    /// Each fact once: time and cameras in the title, distance and road in
+    /// the detail and the selected line, which sits beside the trip's own
+    /// time and distance.
+    func testThePicksTextSaysEachFactOnce() {
+        let text = CarPlayTripText.choice(cameras: 3, time: "19 min", distance: "12.5 mi", road: "Test Road", context: .pick)
+        XCTAssertEqual(text.summary, ["19 min \u{00B7} 3 cameras", "3 cameras"])
+        XCTAssertEqual(text.additional, ["12.5 mi \u{00B7} via Test Road", "12.5 mi"])
+        XCTAssertEqual(text.selection, ["12.5 mi \u{00B7} via Test Road", "12.5 mi"])
+        Self.assertNoFactRepeats(text)
     }
 
-    /// With a camera filter the corridor count covers types the driver
-    /// hid, so "Avoids N of M" is left out, as on the phone.
-    func testThePicksTextWithAFilterOrNoCamerasNearby() {
-        let filtered = CarPlayTripText.choice(cameras: 0, time: "5 min", distance: "1 mi", road: nil, level: .max,
-                                              context: .pick(corridorCameras: 9, filterIsAll: false))
-        XCTAssertEqual(filtered.additional, ["Max avoidance"])
-        XCTAssertEqual(filtered.summary.first, "5 min \u{00B7} No cameras \u{00B7} 1 mi")
-        let none = CarPlayTripText.choice(cameras: 0, time: "5 min", distance: "1 mi", road: "A", level: .low,
-                                          context: .pick(corridorCameras: 0, filterIsAll: true))
-        XCTAssertEqual(none.additional, ["Via A \u{00B7} Low avoidance", "Low avoidance"])
-    }
-
-    /// An alternative's cameras can lie outside the plan's corridor, so it
-    /// is compared with the pick, never given an "Avoids N of M".
     func testAnAlternativeIsComparedWithThePick() {
-        let text = CarPlayTripText.choice(cameras: 3, time: "21 min", distance: "11 mi", road: "Test Road", level: .balanced,
-                                          context: .alternative(secondsVersusPick: -240, camerasVersusPick: 2))
-        XCTAssertEqual(text.additional, ["Via Test Road \u{00B7} 4 min faster \u{00B7} 2 more cameras",
-                                         "4 min faster \u{00B7} 2 more cameras", "4 min faster"])
-        XCTAssertFalse(text.additional.contains { $0.contains("Avoids") })
-        XCTAssertEqual(text.summary.first, "21 min \u{00B7} 3 cameras \u{00B7} 11 mi")
+        let text = CarPlayTripText.choice(cameras: 3, time: "19 min", distance: "11 mi", road: "Test Road",
+                                          context: .alternative(secondsVersusPick: -480, camerasVersusPick: 3))
+        XCTAssertEqual(text.summary, ["19 min \u{00B7} 3 cameras", "3 cameras"])
+        XCTAssertEqual(text.additional, ["8 min faster \u{00B7} 3 more cameras", "8 min faster"])
+        XCTAssertEqual(text.selection, ["11 mi \u{00B7} via Test Road", "11 mi"])
+        XCTAssertFalse((text.summary + text.additional + text.selection).contains { $0.contains("Avoids") })
+    }
+
+    /// From iOS 27 the route list shows each choice's own estimates, so time
+    /// and distance leave the text.
+    func testWithSystemEstimatesTimeAndDistanceLeaveTheText() {
+        let text = CarPlayTripText.choice(cameras: 0, time: "27 min", distance: "15 mi", road: "Test Road", context: .pick,
+                                          systemShowsEstimates: true)
+        XCTAssertEqual(text.summary, ["No cameras"])
+        XCTAssertEqual(text.additional, ["Via Test Road"])
+        XCTAssertEqual(text.selection, ["Via Test Road"])
+        let all = text.summary + text.additional + text.selection
+        XCTAssertFalse(all.contains { $0.contains("27 min") || $0.contains("15 mi") })
+    }
+
+    func testNoRoadLeavesTheDistanceAlone() {
+        let text = CarPlayTripText.choice(cameras: 1, time: "5 min", distance: "1.2 mi", road: nil, context: .pick)
+        XCTAssertEqual(text.additional, ["1.2 mi"])
+        XCTAssertEqual(text.summary, ["5 min \u{00B7} 1 camera", "1 camera"])
+    }
+
+    /// The title's facts (time, cameras) never reappear in the detail or the
+    /// selected line, the repetition the owner saw.
+    private static func assertNoFactRepeats(_ text: CarPlayTripText.ChoiceText, file: StaticString = #filePath, line: UInt = #line) {
+        for other in text.additional + text.selection {
+            XCTAssertFalse(other.contains("min") && !other.contains("faster") && !other.contains("slower"),
+                           "time repeated in \"\(other)\"", file: file, line: line)
+            XCTAssertFalse(other.contains("camera"), "cameras repeated in \"\(other)\"", file: file, line: line)
+        }
     }
 
     func testComparisonPhrases() {

@@ -1252,12 +1252,16 @@ pure `CarPlayTripPhase` decides the state; the bar for each is:
   route calculation.
 - Previewing: `showTripPreviews` with one trip of up to three
   `CPRouteChoice`s from `TripPlanner.routeChoices`, Go, More Routes and
-  Overview. Each choice leads with time and camera count ("25 min · 2
-  cameras · 12 mi"), then the main road; the pick adds "Avoids N of M" and
-  the level, an alternative how it compares with the pick;
-  from iOS 27 it also carries its own travel estimates with a camera
-  `CPRouteDetail`. Camera counts follow the user's camera filter as the
-  phone's Cameras stat does. The selected choice is drawn by the map feed
+  Overview. Each fact appears once (`CPTrip.h` lays a choice out as a
+  title, a detail and a line shown while selected, next to the trip's own
+  time and distance): the title is time and cameras ("19 min · 3 cameras"),
+  the detail distance and main road ("12.5 mi · via Main St") for the pick
+  and the comparison ("8 min faster · 3 more cameras") for an alternative,
+  and the selected line distance and road. From iOS 27 each choice carries
+  its own travel estimates, which the route list shows, so time and
+  distance leave its text; a camera `CPRouteDetail` would only repeat the
+  title and isn't used. Camera counts follow the user's camera filter as
+  the phone's Cameras stat does. The selected choice is drawn by the map feed
   as map content (`CarPlayPreviewRoute`), north-up in the guidance overview
   framing the route; `selectedPreviewFor` redraws. The bar is Avoidance
   (leading), which lists the four levels with the current one ticked and

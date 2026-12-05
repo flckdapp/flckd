@@ -244,23 +244,24 @@ final class CarPlayTripFlow {
         guard let destination = planner.destination else { return }
         let units = DistanceUnits.selected()
         let format = NavigationFormat(useMetric: units == .metric)
-        let filter = CameraTypeFilter.fromDefaults()
-        let level = planner.avoidanceLevel
         let pick = choices[0]
+        let systemShowsEstimates: Bool
+        if #available(iOS 27.0, *) { systemShowsEstimates = true } else { systemShowsEstimates = false }
         let routeChoices: [CPRouteChoice] = choices.map { choice in
             let cameras = choice.cameraCount
             let context: CarPlayTripText.ChoiceContext = choice.id == 0
-                ? .pick(corridorCameras: choice.corridorCameraCount, filterIsAll: filter == .all)
+                ? .pick
                 : .alternative(secondsVersusPick: choice.timeSeconds - pick.timeSeconds,
                                camerasVersusPick: choice.cameraCount - pick.cameraCount)
             let text = CarPlayTripText.choice(
                 cameras: cameras, time: format.duration(choice.timeSeconds), distance: format.distance(choice.distanceMeters),
-                road: CarPlayTripText.mainRoad(choice.plan.route.maneuvers), level: level, context: context)
+                road: CarPlayTripText.mainRoad(choice.plan.route.maneuvers), context: context,
+                systemShowsEstimates: systemShowsEstimates)
             let routeChoice: CPRouteChoice
             if #available(iOS 27.0, *) {
                 routeChoice = CPRouteChoice(summaryVariants: text.summary, additionalInformationVariants: text.additional,
                                             selectionSummaryVariants: text.selection,
-                                            travelEstimates: estimates(for: choice, cameras: cameras, units: units))
+                                            travelEstimates: estimates(for: choice, units: units))
             } else {
                 routeChoice = CPRouteChoice(summaryVariants: text.summary, additionalInformationVariants: text.additional,
                                             selectionSummaryVariants: text.selection)
@@ -287,19 +288,17 @@ final class CarPlayTripFlow {
                                 destinationName: planner.destination?.name ?? "Destination",
                                 cameras: choice.cameras.filter(filter.allows)))
         let units = DistanceUnits.selected()
-        mapTemplate.updateEstimates(estimates(for: choice, cameras: choice.cameraCount, units: units), for: trip)
+        mapTemplate.updateEstimates(estimates(for: choice, units: units), for: trip)
         onChange?()
     }
 
-    private func estimates(for choice: RouteChoice, cameras: Int, units: DistanceUnits) -> CPTravelEstimates {
+    /// Time and distance in the app's units. No `CPRouteDetail` (iOS 27):
+    /// its only use here would be the camera count, which the title already
+    /// shows.
+    private func estimates(for choice: RouteChoice, units: DistanceUnits) -> CPTravelEstimates {
         let exact = Measurement(value: CarPlayGuidance.clean(choice.distanceMeters), unit: UnitLength.meters)
         let shown = CarPlayGuidance.displayDistance(choice.distanceMeters, units: units)
         let seconds = CarPlayGuidance.tripSeconds(choice.timeSeconds)
-        if #available(iOS 27.0, *) {
-            return CPTravelEstimates(distanceRemaining: exact.converted(to: shown.unit), distanceRemainingToDisplay: shown,
-                                     timeRemaining: seconds,
-                                     routeDetails: [CPRouteDetail(symbolName: "video.fill", value: CarPlayTripText.cameraCount(cameras))])
-        }
         return CPTravelEstimates(distanceRemaining: exact.converted(to: shown.unit), distanceRemainingToDisplay: shown,
                                  timeRemaining: seconds)
     }

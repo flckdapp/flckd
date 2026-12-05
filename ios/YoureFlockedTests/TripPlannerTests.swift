@@ -695,7 +695,6 @@ final class TripPlannerTests: XCTestCase {
         XCTAssertEqual(choices[1].exposedCameras.map(\.id),
                        TripPlanner.camerasAlong(Self.detour, cameras: choices[1].cameras).map(\.id))
         XCTAssertEqual(choices[1].distanceMeters, 10_000)
-        XCTAssertEqual(choices[1].corridorCameraCount, 2)
         // Asking changes nothing the phone shows.
         XCTAssertEqual(h.planner.plan?.requestJSON, Data("winner".utf8))
         XCTAssertEqual(h.planner.routeCameras.map(\.id), [Self.onRoute.id])
