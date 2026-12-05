@@ -923,11 +923,10 @@ available on iOS, so the app supports several phone windows instead of
 fighting them. Each phone window builds its own `ContentView` over the same services, which
 is safe for reading them, but launch work in the `WindowGroup`'s `.task` ran
 per window, and a second window's orphan cleanup ended the Live Activity the
-first had started. `AppServices.handleLaunchLiveActivity()` now runs that
-work once per process. The per-window modifiers that write one app-wide
-value (keep screen awake, `scenePhase` to `PhononSpeechService`) are
-last-writer-wins across windows; that is part of the scene-phase work still
-to do.
+first had started. `AppServices.startLaunchWork()` now runs launch work
+once per process (`AppLaunchWork`), whichever scene asks first: the phone's
+window when it appears, the CarPlay scene when it connects. Keep screen
+awake is still a per-window modifier, last-writer-wins across windows.
 
 **What's shared.** `CarPlaySceneDelegate` builds everything from
 `AppServices.shared`, the instances the phone uses, so nothing depends on
@@ -1125,13 +1124,36 @@ active and background notifications describe the app as a whole, and
 in the foreground the app doesn't enter the background when the phone
 locks, so `AppDelegate`'s speech transitions and `LocalValhallaEngine`'s
 background teardown don't run, and code that asks whether the app is active
-is told yes. SwiftUI's `scenePhase` is still the phone window's own. Which of
-these should follow the car is open; nothing has been changed yet.
+is told yes. SwiftUI's `scenePhase` is still the phone window's own.
+
+What follows from that:
+
+- Launch work no longer needs the phone's window. CarPlay can launch the
+  app with the phone locked and that window never built, and the window's
+  `.task`s used to be the only place the SwiftData camera cache was loaded,
+  location access was requested and the Live Activity was started and
+  made to follow tracking. `AppLaunchWork` does all of it once per process,
+  and reads (never requests) notification authorisation, so camera
+  notifications go out after a CarPlay launch. `AppServices` owns the
+  camera cache's `ModelContainer`, and the phone's window is given the same
+  one.
+- Live speech is in the foreground while the phone's window or the car's
+  screen is active (`SpeechForeground`): the phone reports `scenePhase`, the
+  CarPlay scene its own activation. Before, the phone locking switched
+  speech to its background mode (no model load) while the car still showed
+  the app. With another app on the car's screen and the phone locked, both
+  are inactive and speech is in background mode, as on a locked phone.
+- `LocalValhallaEngine` is torn down only when the app as a whole enters
+  the background, so not while the car shows the app, and never while
+  guidance runs (`keepAliveInBackground`).
+- Disconnecting CarPlay stops the car's session (`CarPlayGuidanceSession.stop`)
+  without stopping guidance, so the trip carries on on the phone; on
+  reconnecting, `CarPlayGuidanceMachine` sees guidance running and an idle
+  car and begins the car's session again, as for any connect mid-trip.
 
 **Not built yet.** Destination search, recents and trip previews in the
 car; camera warnings as `CPNavigationAlert`; the Dashboard and instrument
-cluster scenes; starting the Live Activity when CarPlay launches the app
-without the phone's window.
+cluster scenes.
 
 Debug builds log the launch order under unified logging category `launch`
 (`CarPlayLaunchLog`): `App.init`, `AppServices`, `didFinishLaunching`, every
@@ -1183,7 +1205,8 @@ which is the only place it exists. See [AGENTS.md](AGENTS.md).
 
 ### The camera cache is a feature, not an optimisation
 
-Fetched cameras are stored with SwiftData. On launch the cached set loads
+Fetched cameras are stored with SwiftData, in a container `AppServices`
+owns so a CarPlay launch loads it too. On launch the cached set loads
 immediately while a fresh fetch runs behind it, so the app is useful with no
 signal, and proximity alerts keep working when Overpass is unreachable. For
 a warning app that matters more than freshness.

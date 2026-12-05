@@ -95,7 +95,9 @@ struct ContentView: View {
             locationManager.requestAuthorizationIfNeeded()
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
-            PhononSpeechService.shared.setForeground(phase == .active)
+            // With the car's screen also counted: speech is in the
+            // foreground while either is active.
+            AppServices.shared.sceneActivityChanged(.phone, active: phase == .active)
             guard phase == .active else { return }
             Task { await offlineUpdater.checkIfDue(cameraStore: cameraStore) }
         }

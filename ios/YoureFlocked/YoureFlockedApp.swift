@@ -68,8 +68,6 @@ struct YoureFlockedApp: App {
     /// Owned by `AppServices`, not this struct, so other scenes reach the same
     /// instances. Only the phone's window is injected from here.
     private let services = AppServices.shared
-    private var locationManager: LocationManager { services.locationManager }
-    private var liveActivityManager: LiveActivityManager { services.liveActivityManager }
 
     init() {
         #if DEBUG
@@ -101,18 +99,16 @@ struct YoureFlockedApp: App {
             }
         }
         .preferredColorScheme(AppAppearance.stored(appearanceRaw).colorScheme)
+        // The camera cache is `AppServices`', so a CarPlay launch can load
+        // it without this window.
+        .modifier(CameraCacheContainer(container: services.cameraCache))
         .task { @MainActor in
-            await services.handleLaunchLiveActivity()
+            // Launch work, and the Live Activity following tracking, run in
+            // `AppServices` once per process, for this window or CarPlay.
+            await services.startLaunchWork()
             try? await Task.sleep(for: .seconds(1.2))
             withAnimation(.easeOut(duration: 0.4)) {
                 showSplash = false
-            }
-        }
-        .onChange(of: locationManager.isTracking) { _, isTracking in
-            if isTracking {
-                liveActivityManager.startActivity(alertRadius: locationManager.alertRadius)
-            } else {
-                Task { await liveActivityManager.endActivity() }
             }
         }
     }
@@ -129,6 +125,19 @@ struct YoureFlockedApp: App {
             phoneRoot
             #endif
         }
-        .modelContainer(for: [CachedCamera.self])
+    }
+}
+
+/// Gives the phone's views the app's camera cache, or a container of their
+/// own if SwiftData couldn't open one at all.
+private struct CameraCacheContainer: ViewModifier {
+    let container: ModelContainer?
+
+    func body(content: Content) -> some View {
+        if let container {
+            content.modelContainer(container)
+        } else {
+            content.modelContainer(for: [CachedCamera.self])
+        }
     }
 }

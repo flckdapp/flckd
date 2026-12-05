@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 /// The app's long-lived services, built once per process.
 ///
@@ -34,6 +35,9 @@ final class AppServices {
     let proximityMonitor: ProximityMonitor
     /// Destination search, recents and route planning, for any scene.
     let tripPlanner: TripPlanner
+    /// The cached-camera store. Nil only if SwiftData could open neither the
+    /// store on disk nor one in memory.
+    let cameraCache: ModelContainer?
 
     /// Built in the order the `App` used to build them.
     private init() {
@@ -74,25 +78,73 @@ final class AppServices {
             navigationController: navigationController,
             routingService: routingService
         )
+        cameraCache = CameraCache.make()
     }
 
-    private var launchActivityHandled = false
+    // MARK: - Launch
 
-    /// Clears Live Activities left by an earlier process, then starts this
-    /// one's if tracking is on. Once per process.
+    private lazy var launchWork = AppLaunchWork(steps: launchSteps())
+    private var trackingFollower: ObservedValue<Bool>?
+    private var speechForeground = SpeechForeground()
+
+    /// The launch work every scene needs, once per process (`AppLaunchWork`).
+    /// The phone's window calls this when it appears and the CarPlay scene
+    /// when it connects; whichever comes first does the work. Awaiting it
+    /// waits for the Live Activity step.
     ///
-    /// The phone's window calls this when it appears. The app supports
-    /// several scenes so CarPlay can have one, which also lets iPad (and any
-    /// iPhone that offers a second window) open a second phone window. Run
-    /// per window, the second window's cleanup would end the activity the
-    /// first had started while `LiveActivityManager` still believed it was
-    /// running, and the lock screen would lose it for the rest of the trip.
-    func handleLaunchLiveActivity() async {
-        guard !launchActivityHandled else { return }
-        launchActivityHandled = true
-        await LiveActivityManager.endOrphanedActivitiesOnLaunch()
-        if locationManager.isTracking {
-            liveActivityManager.startActivity(alertRadius: locationManager.alertRadius)
-        }
+    /// The Live Activity step was the first to be made once per process: the
+    /// app supports several scenes so CarPlay can have one, which also lets
+    /// iPad (and any iPhone that offers a second window) open a second phone
+    /// window. Run per window, the second window's cleanup would end the
+    /// activity the first had started while `LiveActivityManager` still
+    /// believed it was running, and the lock screen would lose it for the
+    /// rest of the trip.
+    func startLaunchWork() async {
+        await launchWork.start()
+    }
+
+    private func launchSteps() -> AppLaunchWork.Steps {
+        let locationManager = locationManager
+        let cameraStore = cameraStore
+        let cameraCache = cameraCache
+        let notificationManager = notificationManager
+        let liveActivityManager = liveActivityManager
+        return AppLaunchWork.Steps(
+            requestLocationAuthorization: { locationManager.requestAuthorizationIfNeeded() },
+            loadCameraCache: {
+                guard let cameraCache else { return }
+                await cameraStore.loadFromCache(container: cameraCache)
+                // Write-through: successful fetches persist so the next
+                // launch has cameras even if the network is down.
+                cameraStore.cacheContainer = cameraCache
+            },
+            refreshNotificationAuthorization: { await notificationManager.refreshAuthorizationStatus() },
+            liveActivityOnLaunch: {
+                await LiveActivityManager.endOrphanedActivitiesOnLaunch()
+                if locationManager.isTracking {
+                    liveActivityManager.startActivity(alertRadius: locationManager.alertRadius)
+                }
+            },
+            followTracking: { [weak self] in
+                let follower = ObservedValue({ locationManager.isTracking }) { isTracking in
+                    if isTracking {
+                        liveActivityManager.startActivity(alertRadius: locationManager.alertRadius)
+                    } else {
+                        Task { await liveActivityManager.endActivity() }
+                    }
+                }
+                self?.trackingFollower = follower
+                follower.start()
+            }
+        )
+    }
+
+    // MARK: - Scene Activity
+
+    /// A scene that can play speech became active or stopped being active.
+    /// Live speech counts as foreground while either is (`SpeechForeground`).
+    func sceneActivityChanged(_ scene: SpeechForeground.Scene, active: Bool) {
+        guard let foreground = speechForeground.set(scene, active: active) else { return }
+        PhononSpeechService.shared.setForeground(foreground)
     }
 }

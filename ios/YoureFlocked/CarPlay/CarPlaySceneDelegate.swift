@@ -48,6 +48,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         #if DEBUG
         CarPlayLaunchLog.carPlayConnected(templateApplicationScene, window: window)
         #endif
+        // A CarPlay-only launch never builds the phone's window, which used
+        // to do this: cached cameras, location request, Live Activity.
+        Task { await AppServices.shared.startLaunchWork() }
         let map = CarPlayMapViewController(feed: CarPlayMapFeed(services: AppServices.shared))
         map.apply(contentStyle: templateApplicationScene.contentStyle)
         map.map.orientation = NavigationMapOrientation.stored()
@@ -125,6 +128,22 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         buttons = [:]
         isPanning = false
         isDragging = false
+        AppServices.shared.sceneActivityChanged(.carPlay, active: false)
+    }
+
+    // MARK: - Scene Activity
+
+    // While the car's screen shows the app it is in the foreground, phone
+    // locked or not, so live speech may load and render as it does on the
+    // phone. These come from UIKit for the scene itself, in whatever order
+    // relative to `didConnect` (sceneWillEnterForeground can come first).
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        AppServices.shared.sceneActivityChanged(.carPlay, active: true)
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        AppServices.shared.sceneActivityChanged(.carPlay, active: false)
     }
 
     func contentStyleDidChange(_ contentStyle: UIUserInterfaceStyle) {
