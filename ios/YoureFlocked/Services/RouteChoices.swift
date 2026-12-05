@@ -9,9 +9,10 @@ import Foundation
 /// three route choices (Apple's guide, "Preview"), so the pool is cut down in
 /// two steps:
 ///
-/// 1. `distinct` drops candidates that follow the same roads as one already
-///    kept. The routing service does this to the pool, best first, and keeps a
-///    few on the plan as `RoutePlan.alternatives`.
+/// 1. `alternatives` orders the plan's other candidates (`RoutePlan.candidates`)
+///    best first and drops those that follow the same roads as one already
+///    kept (`distinct`). It runs only when choices are asked for, never on
+///    the phone's plan path.
 /// 2. `select` picks what to show once each route's cameras have been counted
 ///    the way the driver sees them (`TripPlanner.camerasAlong`, after fetching
 ///    cameras along any part of a route outside the boxes already fetched):
@@ -19,9 +20,8 @@ import Foundation
 ///    doesn't, fewer cameras or real time saved.
 enum RouteChoices {
 
-    /// Distinct alternatives the routing service keeps on a plan, besides the
-    /// winner. More than CarPlay shows, so honest recounting can still reorder
-    /// them.
+    /// Distinct alternatives considered besides the plan's own route. More
+    /// than CarPlay shows, so recounting cameras can still reorder them.
     static let maxAlternatives = 6
     /// Route choices per trip in CarPlay's trip preview (Apple's guide: "up
     /// to 3 route choices").
@@ -129,6 +129,17 @@ enum RouteChoices {
             kept.append((item, footprint))
         }
         return kept.map(\.item)
+    }
+
+    /// The plan's other candidates that follow different roads from the plan
+    /// and from each other, best first by the planner's own score (fewest
+    /// cameras it can see, then fastest), at most `limit`.
+    static func alternatives(of plan: RoutePlan, limit: Int = maxAlternatives) -> [RoutePlan] {
+        let ordered = plan.candidates.enumerated().sorted { a, b in
+            let ea = a.element.totalCount - a.element.avoidedCount, eb = b.element.totalCount - b.element.avoidedCount
+            return (ea, a.element.route.timeSeconds, a.offset) < (eb, b.element.route.timeSeconds, b.offset)
+        }.map(\.element)
+        return Array(distinct([plan] + ordered, limit: limit + 1) { $0.route.coordinates }.dropFirst())
     }
 
     // MARK: - What to show

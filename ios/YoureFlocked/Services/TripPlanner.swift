@@ -56,10 +56,15 @@ struct RouteChoice: Identifiable {
     /// Position among the choices; 0 is the planner's pick.
     let id: Int
     let plan: RoutePlan
-    /// The cameras that can see this route, counted the way the phone's
-    /// Cameras stat counts them, against every camera fetched for the
-    /// choices, so routes outside the original corridor are counted too.
+    /// The cameras that can see this route, by the phone's exposure rule,
+    /// against every camera fetched for the choices, so routes outside the
+    /// original corridor are counted too. Every type, as `exposedRouteCameras`
+    /// holds them; screens apply the camera filter when they count.
     let exposedCameras: [SurveillanceCamera]
+    /// `exposedCameras` after the user's camera-type filter: the number the
+    /// choices were picked on and the number to show, as the phone's Cameras
+    /// stat counts.
+    let cameraCount: Int
     /// Every camera fetched for the choices: the plan's own plus any along
     /// alternatives outside the boxes the plan fetched. Guidance on this
     /// route gets these, as it gets `routeCameras` for the planner's pick.
@@ -259,18 +264,19 @@ final class TripPlanner {
         // avoidance lets a route pass directly behind a camera pole, which
         // looks wrong on the map.
         self.planRoute = planRoute ?? { from, to, cameras, level, pass in
-            // Every plan here is for a preview, so keep the runners-up a
-            // preview can offer as route choices.
+            // Every plan here is for a preview, so keep the candidate pool a
+            // preview may offer route choices from. Kept as it is: nothing is
+            // compared unless `routeChoices` is asked for.
             #if DEBUG
             try await routingService.timedRouteWithProgressiveAvoidance(
                 from: from, to: to, cameras: cameras,
                 useFOV: false, level: level, trigger: pass == .initial ? .initial : .recheck,
-                alternatives: RouteChoices.maxAlternatives
+                keepCandidates: true
             )
             #else
             try await routingService.routeWithProgressiveAvoidance(
                 from: from, to: to, cameras: cameras,
-                useFOV: false, level: level, alternatives: RouteChoices.maxAlternatives
+                useFOV: false, level: level, keepCandidates: true
             )
             #endif
         }
@@ -581,25 +587,32 @@ final class TripPlanner {
     /// Up to `limit` routes to the current destination that differ in a way
     /// a driver would care about, for a preview that offers route choices.
     ///
-    /// The first choice is the current plan, unchanged. The others come from
-    /// the plan's `alternatives`. An alternative that leaves the boxes the
-    /// plan fetched cameras for gets its own fetch along its route, as the
-    /// plan's own detour recheck does, so its count isn't low for want of
-    /// data. Every route is then counted the way the phone's Cameras stat
-    /// is (`camerasAlong`), and `RouteChoices.select` keeps the routes that
-    /// offer fewer cameras or real time saved.
+    /// The first choice is the current plan. The others are the plan's
+    /// candidates that follow different roads (`RouteChoices.alternatives`),
+    /// worked out here, off the main actor, so the phone's plan path does no
+    /// extra work. Any route, the plan's own included, with a stretch outside
+    /// the boxes cameras were fetched for gets a fetch along it, as the plan's
+    /// detour recheck does, so no count is low for want of data. Every route
+    /// is then counted by the phone's exposure rule and the user's camera
+    /// filter, as the Cameras stat counts, and `RouteChoices.select` keeps
+    /// those with fewer cameras or real time saved.
     ///
     /// Changes no planner state: the phone keeps previewing the planner's
-    /// pick until a choice is started. A newer request or a reset during a
-    /// fetch makes the result `.superseded`.
+    /// pick until a choice is started. A newer request or a reset meanwhile
+    /// makes the result `.superseded`.
     func routeChoices(limit: Int = RouteChoices.previewLimit) async -> ChoicesOutcome {
         guard !isPlanning, let plan else { return .unavailable }
         let token = generation
+        let filter = CameraTypeFilter.fromDefaults(defaults)
+        let alternatives = await Task.detached(priority: .userInitiated) {
+            RouteChoices.alternatives(of: plan)
+        }.value
+        guard isCurrent(token) else { return .superseded }
         var byID = Dictionary(routeCameras.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var boxes = fetchedBoxes
-        let candidates = [plan] + plan.alternatives
-        for alternative in plan.alternatives {
-            let coordinates = alternative.route.coordinates
+        let candidates = [plan] + alternatives
+        for candidate in candidates {
+            let coordinates = candidate.route.coordinates
             guard coordinates.contains(where: { point in !boxes.contains { $0.contains(point) } }) else { continue }
             let box = Self.boundsOfCoordinates(coordinates, bufferKm: Self.routeFetchBufferKm)
             let fetched = (try? await fetchCameras(box)) ?? []
@@ -611,18 +624,23 @@ final class TripPlanner {
         }
         let cameras = Array(byID.values)
         let exposures = candidates.map { Self.camerasAlong($0.route.coordinates, cameras: cameras) }
-        let scores = zip(candidates, exposures).map { RouteChoices.Score(cameras: $1.count, seconds: $0.route.timeSeconds) }
+        let counts = exposures.map { $0.filter(filter.allows).count }
+        let scores = zip(candidates, counts).map { RouteChoices.Score(cameras: $1, seconds: $0.route.timeSeconds) }
         let picked = RouteChoices.select(scores, limit: limit)
         return .choices(picked.enumerated().map { position, index in
-            RouteChoice(id: position, plan: candidates[index], exposedCameras: exposures[index],
+            RouteChoice(id: position, plan: candidates[index], exposedCameras: exposures[index], cameraCount: counts[index],
                         cameras: cameras, generation: token)
         })
     }
 
     /// Makes `choice` the previewed route, as if the planner had picked it:
     /// `plan`, `result` and the cameras follow it, so guidance starts on it
-    /// and the phone shows it. False, changing nothing, when the choice is
-    /// from an older request or a plan is running.
+    /// and the phone shows it, counted on the same basis the car showed (the
+    /// phone applies the camera filter to `exposedRouteCameras` as before).
+    /// The phone's "Avoided N of M" compares with the plan's corridor, so it
+    /// stays for the planner's pick; an alternative says how many cameras
+    /// can see it instead. False, changing nothing, when the choice is from
+    /// an older request or a plan is running.
     @discardableResult
     func choose(_ choice: RouteChoice) -> Bool {
         guard choice.generation == generation, !isPlanning, plan != nil else { return false }
@@ -635,7 +653,9 @@ final class TripPlanner {
             distanceMeters: route.distanceKm * 1000,
             timeSeconds: route.timeSeconds,
             cameraCount: choice.exposedCameras.count,
-            avoidanceInfo: Self.avoidanceSummary(totalCount: choice.plan.totalCount, exposedCount: choice.exposedCameras.count),
+            avoidanceInfo: choice.id == 0
+                ? Self.avoidanceSummary(totalCount: choice.plan.totalCount, exposedCount: choice.exposedCameras.count)
+                : Self.exposureSummary(choice.exposedCameras.count),
             maneuvers: route.maneuvers
         )
         return true
@@ -766,6 +786,16 @@ final class TripPlanner {
         } else {
             let avoided = max(0, totalCount - exposedCount)
             return "Avoided \(avoided) of \(totalCount) nearby \u{00B7} \(exposedCount) on route"
+        }
+    }
+
+    /// An alternative route's summary: how many cameras can see it, with no
+    /// corridor total to compare against.
+    nonisolated static func exposureSummary(_ exposedCount: Int) -> String {
+        switch exposedCount {
+        case ...0: return "No cameras can see this route"
+        case 1: return "1 camera can see this route"
+        default: return "\(exposedCount) cameras can see this route"
         }
     }
 

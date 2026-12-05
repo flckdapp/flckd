@@ -385,25 +385,30 @@ implying all of them were. The user picks one of four avoidance levels that
 trade how many cameras are fenced against how large each fence is.
 
 **Route choices.** Every rung of that ladder adds its routes to one pool,
-and most are the same road found again. A preview plan also keeps up to six
-runners-up on `RoutePlan.alternatives`: the pool best first (fewest cameras,
-then fastest), dropping any route that shares 90% of its length with one
-already kept both ways (`RouteChoices.distinct`, comparing 25 m grid cells
-sampled every 12.5 m, so a frontage road or a one-block jog counts as the
-same route). Reroutes ask for none. `TripPlanner.routeChoices` turns these
-into at most three choices for CarPlay's trip preview: the planner's pick
-first, unchanged, so the phone and the car agree on the default; any
-alternative that leaves the boxes the plan fetched cameras for gets a fetch
-along its own route, as the plan's detour recheck does; then every route is
-counted by the Cameras stat's rule, and an alternative is offered only if,
-against each route already offered, it has fewer cameras or saves at least
-a minute (`RouteChoices.select`, fastest considered first). A route that is
-slower and no better for cameras is no choice at all. Choosing one
-(`choose`, or `startGuidance(with:)`) makes it the planner's plan, so the
-phone shows it and guidance re-issues its own request. Choices carry the
-planner's request token, so a choice from an older plan can't be started.
-Guidance reroutes still take the fewest-cameras route at the stored level,
-whichever choice the trip began on.
+and most are the same road found again. A preview plan keeps the rest of
+the pool on `RoutePlan.candidates` as it is; nothing is sorted or compared
+on the phone's plan path, and reroutes keep none. Only when CarPlay asks,
+`TripPlanner.routeChoices` works them out, off the main actor: the pool best
+first (fewest cameras, then fastest), dropping any route that shares 90% of
+its length with one already kept both ways (`RouteChoices.alternatives`,
+comparing 25 m grid cells sampled every 12.5 m, so a frontage road or a
+one-block jog counts as the same route). Then any route, the planner's pick
+included, with a stretch outside the boxes cameras were fetched for gets a
+fetch along it, as the plan's detour recheck does, and every route is
+counted by the Cameras stat's rule and the user's camera filter, the number
+the car shows. The pick comes first, so both screens agree on the default;
+an alternative is offered only if, against each route already offered, it
+has fewer cameras or saves at least a minute (`RouteChoices.select`, fastest
+considered first). A route that is slower and no better for cameras is no
+choice at all. Choosing one (`choose`, or `startGuidance(with:)`) makes it
+the planner's plan, counted on the same basis, so the phone shows the
+numbers the car showed and guidance re-issues its own request. "Avoided N
+of M" compares with the plan's corridor, so an alternative, whose cameras
+may lie outside it, says how many cameras can see it instead, and on the
+car is compared with the pick ("4 min faster · 2 more cameras"). Choices
+carry the planner's request token, so a choice from an older plan can't be
+started. Guidance reroutes still take the fewest-cameras route at the stored
+level, whichever choice the trip began on.
 
 **Nearby categories.** Gas, Food, Coffee, Parking and EV Charging are a
 `MKLocalSearch` for the category's name around the latest fix, limited to
@@ -1248,7 +1253,8 @@ pure `CarPlayTripPhase` decides the state; the bar for each is:
 - Previewing: `showTripPreviews` with one trip of up to three
   `CPRouteChoice`s from `TripPlanner.routeChoices`, Go, More Routes and
   Overview. Each choice leads with time and camera count ("25 min · 2
-  cameras · 12 mi"), then the main road, "Avoids N of M" and the level;
+  cameras · 12 mi"), then the main road; the pick adds "Avoids N of M" and
+  the level, an alternative how it compares with the pick;
   from iOS 27 it also carries its own travel estimates with a camera
   `CPRouteDetail`. Camera counts follow the user's camera filter as the
   phone's Cameras stat does. The selected choice is drawn by the map feed
@@ -1264,7 +1270,10 @@ pure `CarPlayTripPhase` decides the state; the bar for each is:
 - Failures are alerts stating the condition ("No route found", "Offline
   routing data isn't downloaded for this area"), never the phone's
   sentences, with Try Again only where asking again can help (no location
-  yet, a one-off engine failure) (`CarPlayTripText`). They are modal
+  yet, a one-off engine failure) (`CarPlayTripText`). A failed start is
+  read by the controller's start count (`startError` stays until the next
+  start, so an error alone may be an earlier attempt's), and its Try Again
+  starts guidance on the same route again rather than replanning. They are modal
   `CPAlertTemplate`s presented over the templates, not navigation alerts, so
   they never dismiss or hold back a camera warning; one replaces only an
   earlier trip alert, and is skipped if anything else is presented.

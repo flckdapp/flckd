@@ -105,4 +105,26 @@ final class RouteChoicesTests: XCTestCase {
         let many = (0..<10).map { Self.score($0, 2000 - Double($0) * 120) }
         XCTAssertEqual(RouteChoices.select(many).count, 3)
     }
+
+    // MARK: - Alternatives of a plan
+
+    private static func plan(_ path: [CLLocationCoordinate2D], exposure: Int, seconds: Double, marker: String) -> RoutePlan {
+        RoutePlan(route: ValhallaRoute(coordinates: path, distanceKm: 2, timeSeconds: seconds, maneuvers: []),
+                  avoidedCount: 10 - exposure, totalCount: 10, requestJSON: Data(marker.utf8), candidateIndex: 0)
+    }
+
+    /// The pool comes as the rungs found it; alternatives are ordered by the
+    /// planner's score and deduped only when asked for.
+    func testAlternativesAreOrderedByScoreAndDedupedAgainstThePlanAndEachOther() {
+        var winner = Self.plan(Self.straight, exposure: 0, seconds: 300, marker: "winner")
+        winner.candidates = [
+            Self.plan(Self.parallel, exposure: 3, seconds: 200, marker: "parallel-slow-score"),
+            Self.plan(Self.sameRoad, exposure: 1, seconds: 280, marker: "winner-again"),
+            Self.plan(Self.parallel, exposure: 2, seconds: 250, marker: "parallel-better"),
+        ]
+        let alternatives = RouteChoices.alternatives(of: winner)
+        XCTAssertEqual(alternatives.map { String(decoding: $0.requestJSON, as: UTF8.self) }, ["parallel-better"],
+                       "the copy of the winner and the worse copy of the parallel road are dropped")
+        XCTAssertTrue(RouteChoices.alternatives(of: Self.plan(Self.straight, exposure: 0, seconds: 1, marker: "x")).isEmpty)
+    }
 }

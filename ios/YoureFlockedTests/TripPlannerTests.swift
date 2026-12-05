@@ -664,7 +664,7 @@ final class TripPlannerTests: XCTestCase {
     /// pick that offers nothing.
     private static func planWithAlternatives() -> RoutePlan {
         var plan = routePlan(straight, km: 1, seconds: 200, total: 2, marker: "winner")
-        plan.alternatives = [
+        plan.candidates = [
             routePlan(detour, km: 10, seconds: 100, total: 2, marker: "detour"),
             routePlan(straight, km: 1, seconds: 190, total: 2, marker: "copy"),
         ]
@@ -731,6 +731,13 @@ final class TripPlannerTests: XCTestCase {
         XCTAssertEqual(h.planner.result?.coordinates.count, Self.detour.count)
         XCTAssertEqual(h.planner.exposedRouteCameras.map(\.id), choices[1].exposedCameras.map(\.id))
         XCTAssertEqual(h.planner.result?.cameraCount, choices[1].exposedCameras.count)
+        XCTAssertEqual(h.planner.result?.avoidanceInfo, TripPlanner.exposureSummary(choices[1].exposedCameras.count),
+                       "no corridor total to compare an alternative with")
+
+        XCTAssertTrue(h.planner.choose(choices[0]))
+        XCTAssertEqual(h.planner.result?.avoidanceInfo,
+                       TripPlanner.avoidanceSummary(totalCount: 2, exposedCount: choices[0].exposedCameras.count),
+                       "the pick keeps the phone's summary")
     }
 
     @MainActor func testAStaleChoiceCannotBeChosenOrStarted() async {
@@ -816,5 +823,69 @@ final class TripPlannerTests: XCTestCase {
         XCTAssertNil(outcome)
         XCTAssertTrue(h.routes.inputs.isEmpty)
         XCTAssertEqual(h.planner.avoidanceLevel, .low)
+    }
+
+    // MARK: - Route choices on the driver's counts
+
+    private static func speedCamera(_ id: Int64, east: Double, north: Double) -> SurveillanceCamera {
+        let p = point(east, north)
+        return SurveillanceCamera(osmID: id, latitude: p.latitude, longitude: p.longitude,
+                                  tags: ["surveillance:type": "speed_camera", "direction": "270"])
+    }
+
+    /// 300 m north of `straight`, parallel to it.
+    private static let parallel = [point(0, 0), point(0, 300), point(500, 300), point(1000, 300), point(1000, 0)]
+
+    /// The choices are picked on the counts the car shows: after the user's
+    /// camera filter, as the phone's Cameras stat counts.
+    @MainActor func testChoicesArePickedOnFilteredCounts() async {
+        let speedA = Self.speedCamera(10, east: 400, north: 305)
+        let speedB = Self.speedCamera(11, east: 600, north: 305)
+        let h = Harness(defaults: defaults)
+        h.fetches.reply = { _ in [Self.onRoute, speedA, speedB] }
+        h.routes.reply = { _ in
+            var plan = Self.routePlan(Self.straight, km: 1, seconds: 200, total: 3, marker: "winner")
+            plan.candidates = [Self.routePlan(Self.parallel, km: 1.6, seconds: 260, total: 3, marker: "parallel")]
+            return plan
+        }
+        _ = await h.planner.selectRecent(Self.recent("Planned", Self.end))
+
+        // Every type counted: the parallel road is slower and sees two
+        // speed cameras against the pick's one ALPR. No choice.
+        guard case let .choices(all) = await h.planner.routeChoices() else { return XCTFail("expected choices") }
+        XCTAssertEqual(all.map(\.id), [0])
+        let parallelSees = TripPlanner.camerasAlong(Self.parallel, cameras: [Self.onRoute, speedA, speedB]).count
+        XCTAssertGreaterThan(parallelSees, 1, "the fixture's speed cameras can see the parallel road")
+
+        // Speed cameras hidden: it sees none the driver counts, one fewer.
+        defaults.set(false, forKey: CameraTypeFilter.speedKey)
+        guard case let .choices(filtered) = await h.planner.routeChoices() else { return XCTFail("expected choices") }
+        XCTAssertEqual(filtered.map { String(decoding: $0.plan.requestJSON, as: UTF8.self) }, ["winner", "parallel"])
+        XCTAssertEqual(filtered.map(\.cameraCount), [1, 0])
+        XCTAssertEqual(filtered[1].exposedCameras.count, parallelSees, "every type is kept for guidance and the phone")
+    }
+
+    /// The recheck's route can leave every box fetched for the plan; its
+    /// uncovered stretch is fetched before it is counted.
+    @MainActor func testThePicksStretchOutsideTheFetchedBoxesIsFetched() async {
+        let south = [Self.point(0, 0), Self.point(500, -5000), Self.point(1000, 0)]
+        let h = Harness(defaults: defaults)
+        var fetch = 0
+        h.fetches.reply = { _ in
+            fetch += 1
+            return fetch == 2 ? [Self.onDetour] : []
+        }
+        h.routes.reply = { call in
+            call.pass == .initial ? Self.routePlan(Self.detour, marker: "first") : Self.routePlan(south, marker: "recheck")
+        }
+        _ = await h.planner.selectRecent(Self.recent("Planned", Self.end))
+        XCTAssertEqual(h.planner.plan?.requestJSON, Data("recheck".utf8))
+        XCTAssertEqual(h.fetches.inputs.count, 2)
+
+        guard case let .choices(choices) = await h.planner.routeChoices() else { return XCTFail("expected choices") }
+
+        XCTAssertEqual(h.fetches.inputs.count, 3)
+        XCTAssertTrue(h.fetches.inputs[2].contains(Self.point(500, -5000)), "the pick's southern stretch")
+        XCTAssertEqual(choices.count, 1)
     }
 }
