@@ -60,9 +60,9 @@ final class CarPlayTripTests: XCTestCase {
         XCTAssertEqual(CarPlayTripText.cameraCount(4), "4 cameras")
     }
 
-    func testChoiceTextLeadsWithTimeAndCameras() {
-        let text = CarPlayTripText.choice(cameras: 2, corridorCameras: 14, filterIsAll: true, time: "25 min",
-                                          distance: "12 mi", road: "Test Road", level: .balanced)
+    func testThePicksTextLeadsWithTimeAndCameras() {
+        let text = CarPlayTripText.choice(cameras: 2, time: "25 min", distance: "12 mi", road: "Test Road", level: .balanced,
+                                          context: .pick(corridorCameras: 14, filterIsAll: true))
         XCTAssertEqual(text.summary, ["25 min \u{00B7} 2 cameras \u{00B7} 12 mi", "25 min \u{00B7} 2 cameras", "25 min"])
         XCTAssertEqual(text.additional, ["Via Test Road \u{00B7} Avoids 12 of 14 \u{00B7} Balanced avoidance",
                                          "Avoids 12 of 14 \u{00B7} Balanced avoidance", "Balanced avoidance"])
@@ -71,14 +71,35 @@ final class CarPlayTripTests: XCTestCase {
 
     /// With a camera filter the corridor count covers types the driver
     /// hid, so "Avoids N of M" is left out, as on the phone.
-    func testChoiceTextWithAFilterOrNoCamerasNearby() {
-        let filtered = CarPlayTripText.choice(cameras: 0, corridorCameras: 9, filterIsAll: false, time: "5 min",
-                                              distance: "1 mi", road: nil, level: .max)
+    func testThePicksTextWithAFilterOrNoCamerasNearby() {
+        let filtered = CarPlayTripText.choice(cameras: 0, time: "5 min", distance: "1 mi", road: nil, level: .max,
+                                              context: .pick(corridorCameras: 9, filterIsAll: false))
         XCTAssertEqual(filtered.additional, ["Max avoidance"])
         XCTAssertEqual(filtered.summary.first, "5 min \u{00B7} No cameras \u{00B7} 1 mi")
-        let none = CarPlayTripText.choice(cameras: 0, corridorCameras: 0, filterIsAll: true, time: "5 min",
-                                          distance: "1 mi", road: "A", level: .low)
+        let none = CarPlayTripText.choice(cameras: 0, time: "5 min", distance: "1 mi", road: "A", level: .low,
+                                          context: .pick(corridorCameras: 0, filterIsAll: true))
         XCTAssertEqual(none.additional, ["Via A \u{00B7} Low avoidance", "Low avoidance"])
+    }
+
+    /// An alternative's cameras can lie outside the plan's corridor, so it
+    /// is compared with the pick, never given an "Avoids N of M".
+    func testAnAlternativeIsComparedWithThePick() {
+        let text = CarPlayTripText.choice(cameras: 3, time: "21 min", distance: "11 mi", road: "Test Road", level: .balanced,
+                                          context: .alternative(secondsVersusPick: -240, camerasVersusPick: 2))
+        XCTAssertEqual(text.additional, ["Via Test Road \u{00B7} 4 min faster \u{00B7} 2 more cameras",
+                                         "4 min faster \u{00B7} 2 more cameras", "4 min faster"])
+        XCTAssertFalse(text.additional.contains { $0.contains("Avoids") })
+        XCTAssertEqual(text.summary.first, "21 min \u{00B7} 3 cameras \u{00B7} 11 mi")
+    }
+
+    func testComparisonPhrases() {
+        XCTAssertEqual(CarPlayTripText.timeComparison(-240), "4 min faster")
+        XCTAssertEqual(CarPlayTripText.timeComparison(130), "2 min slower")
+        XCTAssertEqual(CarPlayTripText.timeComparison(20), "Same time")
+        XCTAssertEqual(CarPlayTripText.timeComparison(.nan), "Same time")
+        XCTAssertEqual(CarPlayTripText.cameraComparison(0), "Same cameras")
+        XCTAssertEqual(CarPlayTripText.cameraComparison(1), "1 more camera")
+        XCTAssertEqual(CarPlayTripText.cameraComparison(-3), "3 fewer cameras")
     }
 
     func testMainRoadIsTheLongestNamedStretch() {

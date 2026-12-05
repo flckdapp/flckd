@@ -246,12 +246,16 @@ final class CarPlayTripFlow {
         let format = NavigationFormat(useMetric: units == .metric)
         let filter = CameraTypeFilter.fromDefaults()
         let level = planner.avoidanceLevel
+        let pick = choices[0]
         let routeChoices: [CPRouteChoice] = choices.map { choice in
-            let cameras = choice.exposedCameras.filter(filter.allows).count
+            let cameras = choice.cameraCount
+            let context: CarPlayTripText.ChoiceContext = choice.id == 0
+                ? .pick(corridorCameras: choice.corridorCameraCount, filterIsAll: filter == .all)
+                : .alternative(secondsVersusPick: choice.timeSeconds - pick.timeSeconds,
+                               camerasVersusPick: choice.cameraCount - pick.cameraCount)
             let text = CarPlayTripText.choice(
-                cameras: cameras, corridorCameras: choice.corridorCameraCount, filterIsAll: filter == .all,
-                time: format.duration(choice.timeSeconds), distance: format.distance(choice.distanceMeters),
-                road: CarPlayTripText.mainRoad(choice.plan.route.maneuvers), level: level)
+                cameras: cameras, time: format.duration(choice.timeSeconds), distance: format.distance(choice.distanceMeters),
+                road: CarPlayTripText.mainRoad(choice.plan.route.maneuvers), level: level, context: context)
             let routeChoice: CPRouteChoice
             if #available(iOS 27.0, *) {
                 routeChoice = CPRouteChoice(summaryVariants: text.summary, additionalInformationVariants: text.additional,
@@ -283,8 +287,7 @@ final class CarPlayTripFlow {
                                 destinationName: planner.destination?.name ?? "Destination",
                                 cameras: choice.cameras.filter(filter.allows)))
         let units = DistanceUnits.selected()
-        mapTemplate.updateEstimates(estimates(for: choice, cameras: choice.exposedCameras.filter(filter.allows).count, units: units),
-                                    for: trip)
+        mapTemplate.updateEstimates(estimates(for: choice, cameras: choice.cameraCount, units: units), for: trip)
         onChange?()
     }
 

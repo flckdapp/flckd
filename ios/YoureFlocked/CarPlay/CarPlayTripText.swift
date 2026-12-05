@@ -75,6 +75,18 @@ enum CarPlayTripText {
         }
     }
 
+    /// What a choice is measured against.
+    enum ChoiceContext: Equatable {
+        /// The planner's pick. "Avoids N of M" compares it with the plan's
+        /// corridor, as the phone's summary does, and is shown only with no
+        /// camera filter, since the corridor count covers every type.
+        case pick(corridorCameras: Int, filterIsAll: Bool)
+        /// Another route. Its cameras may lie outside the plan's corridor,
+        /// so it is compared with the pick instead: time and cameras more or
+        /// fewer.
+        case alternative(secondsVersusPick: Double, camerasVersusPick: Int)
+    }
+
     /// A route choice's text, longest variant first. The time and camera
     /// count lead, because before iOS 27 the panel shows no per-choice
     /// estimates, and the cameras are why a driver picks one route over
@@ -83,27 +95,51 @@ enum CarPlayTripText {
     /// - Parameters:
     ///   - cameras: cameras that can see the route, after the user's camera
     ///     filter, as the phone's Cameras stat counts them.
-    ///   - corridorCameras: cameras the plan's corridor held. "Avoids N of
-    ///     M" is shown only with no filter, as on the phone, since the
-    ///     corridor count covers every type.
     ///   - road: the road most of the route follows, if known.
-    static func choice(cameras: Int, corridorCameras: Int, filterIsAll: Bool, time: String, distance: String,
-                       road: String?, level: AvoidanceLevel) -> ChoiceText {
+    static func choice(cameras: Int, time: String, distance: String, road: String?, level: AvoidanceLevel,
+                       context: ChoiceContext) -> ChoiceText {
         let count = cameraCount(cameras)
-        let avoided = filterIsAll && corridorCameras > 0
-            ? "Avoids \(max(0, corridorCameras - cameras)) of \(corridorCameras)" : nil
         let via = road.map { "Via \($0)" }
-        let levelText = "\(level.label) avoidance"
-        let additional = unique([
-            [via, avoided, levelText].compactMap { $0 }.joined(separator: " \u{00B7} "),
-            [avoided, levelText].compactMap { $0 }.joined(separator: " \u{00B7} "),
-            levelText,
-        ])
+        let additional: [String]
+        switch context {
+        case let .pick(corridor, filterIsAll):
+            let avoided = filterIsAll && corridor > 0 ? "Avoids \(max(0, corridor - cameras)) of \(corridor)" : nil
+            let levelText = "\(level.label) avoidance"
+            additional = unique([
+                [via, avoided, levelText].compactMap { $0 }.joined(separator: " \u{00B7} "),
+                [avoided, levelText].compactMap { $0 }.joined(separator: " \u{00B7} "),
+                levelText,
+            ])
+        case let .alternative(seconds, cameraDifference):
+            let versusTime = timeComparison(seconds)
+            let versusCameras = cameraComparison(cameraDifference)
+            additional = unique([
+                [via, versusTime, versusCameras].compactMap { $0 }.joined(separator: " \u{00B7} "),
+                "\(versusTime) \u{00B7} \(versusCameras)",
+                versusTime,
+            ])
+        }
         return ChoiceText(
             summary: ["\(time) \u{00B7} \(count) \u{00B7} \(distance)", "\(time) \u{00B7} \(count)", time],
             additional: additional,
             selection: ["\(count) \u{00B7} \(time)", count]
         )
+    }
+
+    /// "4 min faster", "2 min slower", "Same time" (under half a minute).
+    static func timeComparison(_ seconds: Double) -> String {
+        guard seconds.isFinite else { return "Same time" }
+        let minutes = Int((abs(seconds) / 60).rounded())
+        guard minutes > 0 else { return "Same time" }
+        return seconds < 0 ? "\(minutes) min faster" : "\(minutes) min slower"
+    }
+
+    /// "2 more cameras", "1 fewer camera", "Same cameras".
+    static func cameraComparison(_ difference: Int) -> String {
+        let n = abs(difference)
+        let noun = n == 1 ? "camera" : "cameras"
+        if difference == 0 { return "Same cameras" }
+        return difference > 0 ? "\(n) more \(noun)" : "\(n) fewer \(noun)"
     }
 
     /// The street the longest stretch of the route follows.
