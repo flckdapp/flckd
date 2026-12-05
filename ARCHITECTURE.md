@@ -1366,8 +1366,27 @@ What follows from that:
   `mapTemplate(_:shouldShowNotificationFor:)` from a background XPC queue
   when a trip starts while the main scene is in the background, as it is
   with the Dashboard in front. Swift's main-actor check stopped the app
-  there. The banner and display-style questions are `nonisolated` and read
-  only the maneuver or alert they are given.
+  there. Swift checks at run time that main-actor code is entered on the
+  main thread, and that covers a `@MainActor` delegate's methods and every
+  closure written in main-actor code and handed to CarPlay. CarPlay's
+  headers name no thread for any handler or completion block, and the one
+  thread promise they make (`CARPLAY_TEMPLATE_UI_ACTOR` on the map
+  template's delegate) CarPlay broke. So every `CPMapTemplateDelegate`
+  method is `nonisolated`, and so is every framework-called closure in
+  `CarPlay/` (`@Sendable`): bar, map and Dashboard buttons, list items,
+  alert actions, the interface controller's and the navigation alert's
+  completions, and the Dashboard's `UIScene.open` completion. The banner
+  and display-style questions answer from their arguments alone; the rest
+  go through `CarPlayMain.run`, which runs at once on the main thread (taps,
+  and nearly every call) and otherwise in a main-actor task.
+  `CarPlayOffMainTests` sends the banner questions and the cancel and
+  dismissal callbacks as Objective-C messages from a background queue, as
+  CarPlay does. Scene lifecycle (`UISceneDelegate`, the template and
+  Dashboard scenes' connect and disconnect) stays main-actor: UIKit
+  delivers it on the main thread, and the main scene's root template must
+  be set before `didConnect` returns. `CPSearchTemplateDelegate` and
+  `CPSessionConfigurationDelegate` stay main-actor as their headers
+  declare; neither is on the session path that broke.
 
 **Dashboard.** Without a Dashboard scene CarPlay fills the Dashboard's map
 card with another navigation app's map (whichever last declared one) and

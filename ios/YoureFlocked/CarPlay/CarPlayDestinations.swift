@@ -21,7 +21,7 @@ import os
 @MainActor
 final class CarPlayDestinations: NSObject, CPSearchTemplateDelegate, CPSessionConfigurationDelegate {
 
-    private static let log = Logger(subsystem: "io.vws.app.flckd", category: "carplay")
+    nonisolated private static let log = Logger(subsystem: "io.vws.app.flckd", category: "carplay")
     /// How long a search request waits for the completer before answering
     /// with what it has. `CPSearchTemplate.h`: the handler must be called.
     private static let searchAnswerSeconds = 4.0
@@ -71,7 +71,7 @@ final class CarPlayDestinations: NSObject, CPSearchTemplateDelegate, CPSessionCo
         let list = CPListTemplate(title: "Destination", sections: sections())
         list.emptyViewTitleVariants = ["No destinations"]
         self.list = list
-        interfaceController.pushTemplate(list, animated: true) { success, _ in
+        interfaceController.pushTemplate(list, animated: true) { @Sendable success, _ in
             if !success { Self.log.error("destination list not shown") }
         }
     }
@@ -82,15 +82,15 @@ final class CarPlayDestinations: NSObject, CPSearchTemplateDelegate, CPSessionCo
         let search = CPListItem(text: "Search", detailText: keyboardLimited ? "Not available while driving" : nil,
                                 image: symbol("magnifyingglass"), accessoryImage: nil, accessoryType: .disclosureIndicator)
         search.isEnabled = !keyboardLimited
-        search.handler = { [weak self] _, completion in
-            self?.showSearch()
+        search.handler = { @Sendable [weak self] _, completion in
+            CarPlayMain.run { self?.showSearch() }
             completion()
         }
         let categories: [CPListItem] = PlaceCategory.allCases.prefix(counts.categories).map { category in
             let item = CPListItem(text: category.title, detailText: nil, image: symbol(category.symbolName),
                                   accessoryImage: nil, accessoryType: .disclosureIndicator)
-            item.handler = { [weak self] _, completion in
-                self?.showNearby(category)
+            item.handler = { @Sendable [weak self] _, completion in
+                CarPlayMain.run { self?.showNearby(category) }
                 completion()
             }
             return item
@@ -98,11 +98,13 @@ final class CarPlayDestinations: NSObject, CPSearchTemplateDelegate, CPSessionCo
         let recents: [CPListItem] = planner.recents.prefix(counts.recents).map { recent in
             let item = CPListItem(text: recent.name, detailText: recent.subtitle.isEmpty ? nil : recent.subtitle,
                                   image: symbol("clock.arrow.circlepath"), accessoryImage: nil, accessoryType: .none)
-            item.handler = { [weak self] _, completion in
+            item.handler = { @Sendable [weak self] _, completion in
                 completion()
-                guard let self else { return }
-                let planner = self.planner
-                self.choose { await planner.selectRecent(recent) }
+                CarPlayMain.run {
+                    guard let self else { return }
+                    let planner = self.planner
+                    self.choose { await planner.selectRecent(recent) }
+                }
             }
             return item
         }
@@ -138,7 +140,7 @@ final class CarPlayDestinations: NSObject, CPSearchTemplateDelegate, CPSessionCo
         let results = CPListTemplate(title: category.title, sections: [])
         results.emptyViewTitleVariants = ["Searching\u{2026}"]
         results.showsSpinnerWhileEmpty = true
-        interfaceController.pushTemplate(results, animated: true) { _, _ in }
+        interfaceController.pushTemplate(results, animated: true) { @Sendable _, _ in }
         let limit = listLimit
         let units = DistanceUnits.selected()
         Task { [weak self, weak results] in
@@ -163,11 +165,16 @@ final class CarPlayDestinations: NSObject, CPSearchTemplateDelegate, CPSessionCo
         let detail = [distance, place.subtitle].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
         let item = CPListItem(text: place.name, detailText: detail, image: symbol(category.symbolName),
                               accessoryImage: nil, accessoryType: .none)
-        item.handler = { [weak self] _, completion in
+        // The place's map item crosses to the main actor and is only read
+        // there.
+        nonisolated(unsafe) let place = place
+        item.handler = { @Sendable [weak self] _, completion in
             completion()
-            guard let self else { return }
-            let planner = self.planner
-            self.choose { await planner.selectPlace(place) }
+            CarPlayMain.run {
+                guard let self else { return }
+                let planner = self.planner
+                self.choose { await planner.selectPlace(place) }
+            }
         }
         return item
     }
@@ -178,7 +185,7 @@ final class CarPlayDestinations: NSObject, CPSearchTemplateDelegate, CPSessionCo
         guard let interfaceController, !keyboardLimited else { return }
         let search = CPSearchTemplate()
         search.delegate = self
-        interfaceController.pushTemplate(search, animated: true) { _, _ in }
+        interfaceController.pushTemplate(search, animated: true) { @Sendable _, _ in }
     }
 
     /// Each change of text gets the planner's completions for that text. The

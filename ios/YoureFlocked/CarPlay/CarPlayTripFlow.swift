@@ -60,7 +60,7 @@ final class CarPlayPreviewRoute {
 @MainActor
 final class CarPlayTripFlow {
 
-    private static let log = Logger(subsystem: "io.vws.app.flckd", category: "carplay")
+    nonisolated private static let log = Logger(subsystem: "io.vws.app.flckd", category: "carplay")
 
     private let planner: TripPlanner
     private let session: NavigationSessionController
@@ -151,8 +151,8 @@ final class CarPlayTripFlow {
         case .destinations:
             guard let interfaceController else { return }
             if interfaceController.templates.count > 1 {
-                interfaceController.popToRootTemplate(animated: false) { [weak self] _, _ in
-                    Task { @MainActor [weak self] in self?.destinations?.show() }
+                interfaceController.popToRootTemplate(animated: false) { @Sendable [weak self] _, _ in
+                    CarPlayMain.run { self?.destinations?.show() }
                 }
             } else {
                 destinations?.show()
@@ -167,7 +167,7 @@ final class CarPlayTripFlow {
     /// `Task.immediate` applies the planner's busy state in this turn, so
     /// the map shows Routing… as the list goes.
     private func plan(_ request: @escaping @MainActor () async -> TripPlanner.PlanOutcome) {
-        interfaceController?.popToRootTemplate(animated: true) { _, _ in }
+        interfaceController?.popToRootTemplate(animated: true) { @Sendable _, _ in }
         Task.immediate { _ = await request() }
     }
 
@@ -227,8 +227,8 @@ final class CarPlayTripFlow {
             lastError = inputs.error
             if let error = inputs.error, next != .navigating {
                 let planner = self.planner
-                let retry: (() -> Void)? = CarPlayTripText.offersRetry(error)
-                    ? { Task.immediate { _ = await planner.retry() } } : nil
+                let retry: (@MainActor () -> Void)? = CarPlayTripText.offersRetry(error)
+                    ? { @MainActor in _ = Task.immediate { _ = await planner.retry() } } : nil
                 presentAlert(CarPlayTripText.errorTitles(error), retry: retry, planningError: true)
             } else if inputs.error == nil, alertShowsPlanningError {
                 dismissAlert()
@@ -412,9 +412,11 @@ final class CarPlayTripFlow {
         let button: CPBarButton
         if kind == .destination, let image = UIImage(systemName: "magnifyingglass",
                                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)) {
-            button = CPBarButton(image: image.withRenderingMode(.alwaysTemplate)) { [weak self] _ in self?.pressed(kind) }
+            button = CPBarButton(image: image.withRenderingMode(.alwaysTemplate)) { @Sendable [weak self] _ in
+                CarPlayMain.run { self?.pressed(kind) }
+            }
         } else {
-            button = CPBarButton(title: kind.title) { [weak self] _ in self?.pressed(kind) }
+            button = CPBarButton(title: kind.title) { @Sendable [weak self] _ in CarPlayMain.run { self?.pressed(kind) } }
         }
         button.isEnabled = kind.isEnabled
         return button
@@ -441,42 +443,48 @@ final class CarPlayTripFlow {
         let items: [CPListItem] = AvoidanceLevel.allCases.map { level in
             let item = CPListItem(text: level.label, detailText: CarPlayTripText.levelDetail(level), image: nil,
                                   accessoryImage: level == current ? check : nil, accessoryType: .none)
-            item.handler = { [weak self] _, completion in
+            item.handler = { @Sendable [weak self] _, completion in
                 completion()
-                guard let self else { return }
-                let planner = self.planner
-                self.interfaceController?.popToRootTemplate(animated: true) { _, _ in }
-                Task.immediate { _ = await planner.setAvoidanceLevel(level) }
+                CarPlayMain.run {
+                    guard let self else { return }
+                    let planner = self.planner
+                    self.interfaceController?.popToRootTemplate(animated: true) { @Sendable _, _ in }
+                    Task.immediate { _ = await planner.setAvoidanceLevel(level) }
+                }
             }
             return item
         }
         let list = CPListTemplate(title: "Camera Avoidance", sections: [CPListSection(items: items)])
-        interfaceController.pushTemplate(list, animated: true) { _, _ in }
+        interfaceController.pushTemplate(list, animated: true) { @Sendable _, _ in }
     }
 
     // MARK: - Alerts
 
     /// An alert stating the condition, with Try Again where asking again
     /// could work. One at a time; a newer one replaces it.
-    private func presentAlert(_ titles: [String], retry: (() -> Void)?, planningError: Bool) {
+    private func presentAlert(_ titles: [String], retry: (@MainActor () -> Void)?, planningError: Bool) {
         guard let interfaceController else { return }
         var actions: [CPAlertAction] = []
         if let retry {
-            actions.append(CPAlertAction(title: "Try Again", style: .default) { [weak self] _ in
-                self?.dismissAlert()
-                retry()
+            actions.append(CPAlertAction(title: "Try Again", style: .default) { @Sendable [weak self] _ in
+                CarPlayMain.run {
+                    self?.dismissAlert()
+                    retry()
+                }
             })
         }
-        actions.append(CPAlertAction(title: "OK", style: .cancel) { [weak self] _ in
-            self?.dismissAlert()
-            if planningError { self?.planner.dismissError() }
+        actions.append(CPAlertAction(title: "OK", style: .cancel) { @Sendable [weak self] _ in
+            CarPlayMain.run {
+                self?.dismissAlert()
+                if planningError { self?.planner.dismissError() }
+            }
         })
         let alert = CPAlertTemplate(titleVariants: titles, actions: Array(actions.prefix(Int(CPAlertTemplate.maximumActionCount))))
-        let present = { [weak self] in
+        let present: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
             self.alert = alert
             self.alertShowsPlanningError = planningError
-            interfaceController.presentTemplate(alert, animated: true) { success, _ in
+            interfaceController.presentTemplate(alert, animated: true) { @Sendable success, _ in
                 if !success { Self.log.error("carplay alert not shown") }
             }
         }
@@ -487,7 +495,7 @@ final class CarPlayTripFlow {
                 Self.log.info("carplay alert skipped: another template is presented")
                 return
             }
-            interfaceController.dismissTemplate(animated: false) { _, _ in present() }
+            interfaceController.dismissTemplate(animated: false) { @Sendable _, _ in CarPlayMain.run { present() } }
         } else {
             present()
         }
@@ -498,7 +506,7 @@ final class CarPlayTripFlow {
         self.alert = nil
         alertShowsPlanningError = false
         if interfaceController.presentedTemplate === alert {
-            interfaceController.dismissTemplate(animated: true) { _, _ in }
+            interfaceController.dismissTemplate(animated: true) { @Sendable _, _ in }
         }
     }
 }

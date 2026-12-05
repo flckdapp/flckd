@@ -15,8 +15,9 @@ extension CPMapTemplate: CarPlayNavigationAlertPresenting {
     }
 
     func dismissCurrent(completion: @escaping @MainActor () -> Void) {
-        dismissNavigationAlert(animated: true) { _ in
-            Task { @MainActor in completion() }
+        // CarPlay names no thread for this completion.
+        dismissNavigationAlert(animated: true) { @Sendable _ in
+            CarPlayMain.run { completion() }
         }
     }
 }
@@ -200,7 +201,7 @@ final class CarPlayNavigationAlerts {
             titleVariants: content.titles,
             subtitleVariants: content.subtitles,
             image: nil,
-            primaryAction: CPAlertAction(title: content.action, style: .cancel) { _ in },
+            primaryAction: CPAlertAction(title: content.action, style: .cancel) { @Sendable _ in },
             secondaryAction: nil,
             duration: content.duration
         )

@@ -96,7 +96,7 @@ final class CarPlaySimulateMenu {
                 MainActor.assumeIsolated { self?.refresh() }
             }
         }
-        interfaceController.pushTemplate(template, animated: true) { _, _ in }
+        interfaceController.pushTemplate(template, animated: true) { @Sendable _, _ in }
     }
 
     /// Runs a row's selection as a press on the car would, for the scripted
@@ -138,8 +138,9 @@ final class CarPlaySimulateMenu {
             ? UIImage(systemName: "checkmark")?.withRenderingMode(.alwaysTemplate) : nil
         let item = CPListItem(text: row.text, detailText: row.detail, image: nil, accessoryImage: check, accessoryType: .none)
         item.isEnabled = row.enabled
-        item.handler = { [weak self] _, completion in
-            MainActor.assumeIsolated { self?.press(row.kind) }
+        let kind = row.kind
+        item.handler = { @Sendable [weak self] _, completion in
+            CarPlayMain.run { self?.press(kind) }
             completion()
         }
         return item

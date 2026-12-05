@@ -20,7 +20,7 @@ import UIKit
 @MainActor
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPMapTemplateDelegate {
 
-    private static let log = Logger(subsystem: "io.vws.app.flckd", category: "carplay")
+    nonisolated private static let log = Logger(subsystem: "io.vws.app.flckd", category: "carplay")
 
     private var interfaceController: CPInterfaceController?
     private var carWindow: CPWindow?
@@ -107,7 +107,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         refreshButtons()
         refreshNavigationBar()
 
-        interfaceController.setRootTemplate(template, animated: false) { success, error in
+        interfaceController.setRootTemplate(template, animated: false) { @Sendable success, error in
             // CPInterfaceController.h: without a completion, a failed
             // presentation throws an exception.
             if !success {
@@ -227,7 +227,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         if navigating {
             if isPanning { endPanning() }
             if (interfaceController?.templates.count ?? 0) > 1 {
-                interfaceController?.popToRootTemplate(animated: true) { _, _ in }
+                interfaceController?.popToRootTemplate(animated: true) { @Sendable _, _ in }
             }
             map.orientation = .headingUp
             map.recenter()
@@ -256,20 +256,25 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         refreshNavigationBar()
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, selectedPreviewFor trip: CPTrip, using routeChoice: CPRouteChoice) {
-        tripFlow?.selectedPreview(for: trip, using: routeChoice)
+    // Every `CPMapTemplateDelegate` method is `nonisolated`. The protocol is
+    // declared main-actor, but CarPlay asks `shouldShowNotificationFor` from
+    // a background XPC queue when a trip starts while this scene is in the
+    // background (the Dashboard in front), and Swift's main-actor check
+    // stopped the app there (CarPlay Simulator, iOS 27.2). The questions
+    // answer from their arguments alone; the rest run through `CarPlayMain`,
+    // which is immediate on the main thread.
+
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, selectedPreviewFor trip: CPTrip, using routeChoice: CPRouteChoice) {
+        // CarPlay hands these over and keeps no use for them; they cross to
+        // the main actor and are only read there.
+        nonisolated(unsafe) let trip = trip, routeChoice = routeChoice
+        CarPlayMain.run { [weak self] in self?.tripFlow?.selectedPreview(for: trip, using: routeChoice) }
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, startedTrip trip: CPTrip, using routeChoice: CPRouteChoice) {
-        tripFlow?.startedTrip(trip, using: routeChoice)
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, startedTrip trip: CPTrip, using routeChoice: CPRouteChoice) {
+        nonisolated(unsafe) let trip = trip, routeChoice = routeChoice
+        CarPlayMain.run { [weak self] in self?.tripFlow?.startedTrip(trip, using: routeChoice) }
     }
-
-    // The questions below are `nonisolated` and read only their arguments.
-    // `CPMapTemplateDelegate` is declared main-actor, but CarPlay asks
-    // `shouldShowNotificationFor` from a background XPC queue when a trip
-    // starts while this scene is in the background (the Dashboard in front):
-    // Swift's main-actor check stopped the app there (CarPlay Simulator,
-    // iOS 27.2). The others are pure answers of the same kind.
 
     nonisolated func mapTemplateShouldProvideNavigationMetadata(_ mapTemplate: CPMapTemplate) -> Bool {
         true
@@ -297,19 +302,19 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         true
     }
 
-    func mapTemplateDidCancelNavigation(_ mapTemplate: CPMapTemplate) {
-        guidance?.systemCancelled()
+    nonisolated func mapTemplateDidCancelNavigation(_ mapTemplate: CPMapTemplate) {
+        CarPlayMain.run { [weak self] in self?.guidance?.systemCancelled() }
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, didDismiss navigationAlert: CPNavigationAlert,
-                     dismissalContext: CPNavigationAlert.DismissalContext) {
-        navigationAlerts?.didDismiss(navigationAlert)
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, didDismiss navigationAlert: CPNavigationAlert,
+                                 dismissalContext: CPNavigationAlert.DismissalContext) {
+        CarPlayMain.run { [weak self] in self?.navigationAlerts?.didDismiss(navigationAlert) }
     }
 
     // MARK: - Map Buttons
 
     private func makeButton(_ kind: CarPlayMapButton) -> CPMapButton {
-        CPMapButton { [weak self] _ in self?.pressed(kind) }
+        CPMapButton { @Sendable [weak self] _ in CarPlayMain.run { self?.pressed(kind) } }
     }
 
     private func pressed(_ kind: CarPlayMapButton) {
@@ -378,12 +383,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             let image = UIImage(systemName: CarPlayVoiceButton.symbolName(mode: voice.mode, voiceEnabled: voice.enabled),
                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))
             if let image {
-                let button = CPBarButton(image: image.withRenderingMode(.alwaysTemplate)) { [weak self] _ in self?.pressed(kind) }
+                let button = CPBarButton(image: image.withRenderingMode(.alwaysTemplate)) { @Sendable [weak self] _ in
+                    CarPlayMain.run { self?.pressed(kind) }
+                }
                 button.isEnabled = CarPlayVoiceButton.isEnabled(voiceEnabled: voice.enabled)
                 return button
             }
         }
-        return CPBarButton(title: kind.title) { [weak self] _ in self?.pressed(kind) }
+        return CPBarButton(title: kind.title) { @Sendable [weak self] _ in CarPlayMain.run { self?.pressed(kind) } }
     }
 
     private func pressed(_ kind: CarPlayNavigationBar.Button) {
@@ -413,27 +420,42 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     // MARK: - Panning
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, panWith direction: CPMapTemplate.PanDirection) {
-        guard let map = mapViewController?.map else { return }
-        for step in CarPlayMapControls.panDirections(direction) { map.pan(step) }
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, panWith direction: CPMapTemplate.PanDirection) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            guard let map = mapViewController?.map else { return }
+            for step in CarPlayMapControls.panDirections(direction) { map.pan(step) }
+        }
     }
 
     /// An arrow held down: the map moves steadily until it is released.
-    func mapTemplate(_ mapTemplate: CPMapTemplate, panBeganWith direction: CPMapTemplate.PanDirection) {
-        mapViewController?.map.beginContinuousPan(CarPlayMapControls.panDirections(direction))
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, panBeganWith direction: CPMapTemplate.PanDirection) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            mapViewController?.map.beginContinuousPan(CarPlayMapControls.panDirections(direction))
+        }
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, panEndedWith direction: CPMapTemplate.PanDirection) {
-        mapViewController?.map.endContinuousPan()
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, panEndedWith direction: CPMapTemplate.PanDirection) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            mapViewController?.map.endContinuousPan()
+        }
     }
 
-    func mapTemplateDidShowPanningInterface(_ mapTemplate: CPMapTemplate) {
-        setPanning(true)
+    nonisolated func mapTemplateDidShowPanningInterface(_ mapTemplate: CPMapTemplate) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            setPanning(true)
+        }
     }
 
-    func mapTemplateDidDismissPanningInterface(_ mapTemplate: CPMapTemplate) {
-        mapViewController?.map.endContinuousPan()
-        setPanning(false)
+    nonisolated func mapTemplateDidDismissPanningInterface(_ mapTemplate: CPMapTemplate) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            mapViewController?.map.endContinuousPan()
+            setPanning(false)
+        }
     }
 
     // MARK: - Touch Gestures
@@ -442,72 +464,108 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     // and two-finger slides, through the template; the window itself gets
     // no touches. Apple allows them only for moving the map.
 
-    func mapTemplateDidBeginPanGesture(_ mapTemplate: CPMapTemplate) {
-        isDragging = true
-        refreshNavigationBar()
-        mapViewController?.map.beginDrag()
+    nonisolated func mapTemplateDidBeginPanGesture(_ mapTemplate: CPMapTemplate) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            isDragging = true
+            refreshNavigationBar()
+            mapViewController?.map.beginDrag()
+        }
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, didUpdatePanGestureWithTranslation translation: CGPoint, velocity: CGPoint) {
-        #if DEBUG
-        CarPlayLaunchLog.carPlayGesture("drag translation=\(translation) velocity=\(velocity)")
-        #endif
-        mapViewController?.map.drag(translation: translation)
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, didUpdatePanGestureWithTranslation translation: CGPoint, velocity: CGPoint) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            #if DEBUG
+            CarPlayLaunchLog.carPlayGesture("drag translation=\(translation) velocity=\(velocity)")
+            #endif
+            mapViewController?.map.drag(translation: translation)
+        }
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, didEndPanGestureWithVelocity velocity: CGPoint) {
-        mapViewController?.map.endDrag()
-        isDragging = false
-        refreshNavigationBar()
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, didEndPanGestureWithVelocity velocity: CGPoint) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            mapViewController?.map.endDrag()
+            isDragging = false
+            refreshNavigationBar()
+        }
     }
 
-    func mapTemplateDidBeginZoomGesture(_ mapTemplate: CPMapTemplate) {
-        mapViewController?.map.beginPinch()
+    nonisolated func mapTemplateDidBeginZoomGesture(_ mapTemplate: CPMapTemplate) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            mapViewController?.map.beginPinch()
+        }
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, didUpdateZoomGestureWithCenter center: CGPoint, scale: CGFloat, velocity: CGFloat) {
-        #if DEBUG
-        CarPlayLaunchLog.carPlayGesture("zoom center=\(center) scale=\(scale)")
-        #endif
-        mapViewController?.map.pinch(scale: scale, center: center)
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, didUpdateZoomGestureWithCenter center: CGPoint, scale: CGFloat, velocity: CGFloat) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            #if DEBUG
+            CarPlayLaunchLog.carPlayGesture("zoom center=\(center) scale=\(scale)")
+            #endif
+            mapViewController?.map.pinch(scale: scale, center: center)
+        }
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, didEndZoomGestureWithVelocity velocity: CGFloat) {
-        mapViewController?.map.endGesture()
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, didEndZoomGestureWithVelocity velocity: CGFloat) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            mapViewController?.map.endGesture()
+        }
     }
 
     /// In north-up, a turn leaves following like every other gesture and
     /// turns the map freely; recenter goes back to north-up. Ignoring it
     /// would make the touchscreen feel broken.
-    func mapTemplateDidBeginRotationGesture(_ mapTemplate: CPMapTemplate) {
-        mapViewController?.map.beginRotation()
+    nonisolated func mapTemplateDidBeginRotationGesture(_ mapTemplate: CPMapTemplate) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            mapViewController?.map.beginRotation()
+        }
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, didRotateWithCenter center: CGPoint, rotation: CGFloat, velocity: CGFloat) {
-        #if DEBUG
-        CarPlayLaunchLog.carPlayGesture("rotate rotation=\(rotation)")
-        #endif
-        mapViewController?.map.rotate(by: rotation)
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, didRotateWithCenter center: CGPoint, rotation: CGFloat, velocity: CGFloat) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            #if DEBUG
+            CarPlayLaunchLog.carPlayGesture("rotate rotation=\(rotation)")
+            #endif
+            mapViewController?.map.rotate(by: rotation)
+        }
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, rotationDidEndWithVelocity velocity: CGFloat) {
-        mapViewController?.map.endGesture()
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, rotationDidEndWithVelocity velocity: CGFloat) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            mapViewController?.map.endGesture()
+        }
     }
 
-    func mapTemplateDidBeginPitchGesture(_ mapTemplate: CPMapTemplate) {
-        mapViewController?.map.beginPitch()
+    nonisolated func mapTemplateDidBeginPitchGesture(_ mapTemplate: CPMapTemplate) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            mapViewController?.map.beginPitch()
+        }
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, pitchWithCenter center: CGPoint) {
-        #if DEBUG
-        CarPlayLaunchLog.carPlayGesture("pitch center=\(center)")
-        #endif
-        mapViewController?.map.pitch(center: center)
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, pitchWithCenter center: CGPoint) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            #if DEBUG
+            CarPlayLaunchLog.carPlayGesture("pitch center=\(center)")
+            #endif
+            mapViewController?.map.pitch(center: center)
+        }
     }
 
-    func mapTemplate(_ mapTemplate: CPMapTemplate, pitchEndedWithCenter center: CGPoint) {
-        mapViewController?.map.pitch(center: center)
-        mapViewController?.map.endGesture()
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, pitchEndedWithCenter center: CGPoint) {
+        CarPlayMain.run { [weak self] in
+            guard let self else { return }
+            mapViewController?.map.pitch(center: center)
+            mapViewController?.map.endGesture()
+        }
     }
 
     // MARK: - Debug Button Script
@@ -610,7 +668,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         runScript([
             ("simulateOpen", { $0.pressed(CarPlayNavigationBar.Button.simulate) }),
             ("simulateToggle", { $0.simulateMenu?.press(.toggle) }),
-            ("simulateClose", { delegate in delegate.interfaceController?.popToRootTemplate(animated: true) { _, _ in } }),
+            ("simulateClose", { delegate in delegate.interfaceController?.popToRootTemplate(animated: true) { @Sendable _, _ in } }),
         ])
     }
 

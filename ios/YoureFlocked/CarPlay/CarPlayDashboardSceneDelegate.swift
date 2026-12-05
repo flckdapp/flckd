@@ -25,7 +25,7 @@ import UIKit
 @MainActor
 final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDashboardSceneDelegate {
 
-    private static let log = Logger(subsystem: "io.vws.app.flckd", category: "carplay")
+    nonisolated private static let log = Logger(subsystem: "io.vws.app.flckd", category: "carplay")
 
     private var mapViewController: CarPlayDashboardMapViewController?
     private weak var dashboardScene: CPTemplateApplicationDashboardScene?
@@ -125,8 +125,10 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         guard let image = CarPlayManeuverImages.dashboardSymbol(shortcut.symbolName, scale: scale),
               shortcut.titleVariants.contains(where: { !$0.isEmpty }) else { return nil }
         return CPDashboardButton(titleVariants: shortcut.titleVariants, subtitleVariants: shortcut.subtitleVariants,
-                                 image: image) { [weak self] _ in
-            self?.pressed(shortcut)
+                                 image: image) { @Sendable [weak self] _ in
+            // `CPDashboardButton` has no actor annotation; CarPlay names no
+            // thread for the handler.
+            CarPlayMain.run { self?.pressed(shortcut) }
         }
     }
 
@@ -139,8 +141,9 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         let requests = CarPlayShortcutRequests.shared
         guard let scene = dashboardScene, let url = CarPlayShortcutRequests.url else { return }
         requests.request(shortcut)
-        scene.open(url, options: nil) { opened in
-            Task { @MainActor in
+        // `UIScene.h` names no thread for this completion.
+        scene.open(url, options: nil) { @Sendable opened in
+            CarPlayMain.run {
                 if opened {
                     // If the main scene is already in front, nothing else
                     // will prompt it.
