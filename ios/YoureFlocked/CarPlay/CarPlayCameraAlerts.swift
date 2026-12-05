@@ -22,27 +22,24 @@ import UIKit
 ///   turns off for the phone's notifications and spoken warnings.
 /// - A camera warned about in the last minute isn't warned about again,
 ///   like the entry haptic, so circling a block doesn't keep covering the
-///   map.
+///   map. The minute starts when the warning is actually on screen.
 ///
-/// CarPlay shows one navigation alert at a time and ignores a new one while
-/// one is up (`CPMapTemplate.h`), so a new camera replaces the warning on
-/// screen (dismiss, then present), and the same camera is never stacked.
-/// With another app on the car's screen the scene's
-/// `shouldShowNotificationFor` lets it through as a banner.
+/// Showing is `CarPlayNavigationAlerts`' job, which also holds the arrival:
+/// one alert at a time, a newer camera updating the warning in place. With
+/// another app on the car's screen the scene's `shouldShowNotificationFor`
+/// lets it through as a banner. Location access denied or restricted asks
+/// for "Location is off", which shows once nothing else is up.
 @MainActor
 final class CarPlayCameraAlerts {
 
     /// Longer than CarPlay's five-second minimum, short enough not to hide
     /// the map for long.
     static let duration: TimeInterval = 8
-    /// After asking CarPlay to dismiss an alert, how long to wait for it to
-    /// say so before trying again from scratch.
-    static let replaceTimeout: TimeInterval = 3
 
     private let engine: ProximityAlertEngine
     private let notifications: any ProximityNotifying
     private let authorization: @MainActor () -> CLAuthorizationStatus
-    private let mapTemplate: CPMapTemplate
+    private let alerts: CarPlayNavigationAlerts
     private let units: @MainActor () -> DistanceUnits
     private let now: @MainActor () -> Date
 
@@ -51,32 +48,28 @@ final class CarPlayCameraAlerts {
     private var generation = 0
     private var lastCameraID: Int64?
     private var lastAuthorization: CLAuthorizationStatus?
-    private var shown: (alert: CPNavigationAlert, cameraID: Int64)?
-    private var statusAlert: CPNavigationAlert?
-    private var pending: (alert: CPNavigationAlert, cameraID: Int64)?
-    private var replacingSince: Date?
 
     init(
         engine: ProximityAlertEngine,
         notifications: any ProximityNotifying,
         authorization: @escaping @MainActor () -> CLAuthorizationStatus,
-        mapTemplate: CPMapTemplate,
+        alerts: CarPlayNavigationAlerts,
         units: @escaping @MainActor () -> DistanceUnits = { .selected() },
         now: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.engine = engine
         self.notifications = notifications
         self.authorization = authorization
-        self.mapTemplate = mapTemplate
+        self.alerts = alerts
         self.units = units
         self.now = now
     }
 
     /// Over the app's services.
-    convenience init(services: AppServices, mapTemplate: CPMapTemplate) {
+    convenience init(services: AppServices, alerts: CarPlayNavigationAlerts) {
         let locationManager = services.locationManager
         self.init(engine: services.proximityEngine, notifications: services.notificationManager,
-                  authorization: { locationManager.authorizationStatus }, mapTemplate: mapTemplate)
+                  authorization: { locationManager.authorizationStatus }, alerts: alerts)
     }
 
     /// Starts following the proximity engine. A camera already being warned
@@ -84,20 +77,15 @@ final class CarPlayCameraAlerts {
     func start() {
         guard !running else { return }
         running = true
+        let now = now
+        alerts.onCameraShown = { [weak self] id in self?.policy.recordShown(cameraID: id, now: now()) }
         refresh()
     }
 
     func stop() {
         running = false
         generation += 1
-        pending = nil
-        replacingSince = nil
-    }
-
-    /// From the map template's delegate.
-    func alertDismissed(_ alert: CPNavigationAlert) {
-        if alert === shown?.alert { shown = nil }
-        if alert === statusAlert { statusAlert = nil }
+        alerts.onCameraShown = nil
     }
 
     // MARK: - Observation
@@ -121,7 +109,7 @@ final class CarPlayCameraAlerts {
         }
         if inputs.authorization != lastAuthorization {
             lastAuthorization = inputs.authorization
-            if CarPlayCameraAlertText.locationIsOff(inputs.authorization) { presentLocationOff() }
+            alerts.setLocationOff(CarPlayCameraAlertText.locationIsOff(inputs.authorization) ? Self.locationOffContent : nil)
         }
         let cameraID = inputs.alert?.cameraID
         guard cameraID != lastCameraID else { return }
@@ -129,126 +117,43 @@ final class CarPlayCameraAlerts {
         if let alert = inputs.alert { warn(about: alert) }
     }
 
-    // MARK: - Presenting
-
-    private var visible: CarPlayCameraAlertPolicy.Visible {
-        guard let current = mapTemplate.currentNavigationAlert else { return .none }
-        if let shown, current === shown.alert { return .camera(shown.cameraID) }
-        return .other
-    }
-
     private func warn(about alert: ProximityAlertEngine.ProximityAlert) {
-        let action = policy.decide(cameraID: alert.cameraID, alertsEnabled: notifications.alertsEnabled,
-                                   visible: visible, now: now())
-        guard action != .none else { return }
-        let navigationAlert = makeAlert(for: alert)
-        switch action {
-        case .none: return
-        case .present:
-            present(navigationAlert, cameraID: alert.cameraID)
-        case .replace:
-            replace(with: navigationAlert, cameraID: alert.cameraID)
-        }
+        // The same camera already up, or waiting its turn: nothing to add.
+        guard alerts.wantedCameraID != alert.cameraID,
+              policy.shouldWarn(cameraID: alert.cameraID, alertsEnabled: notifications.alertsEnabled, now: now()) else { return }
+        alerts.showCamera(Self.content(for: alert, units: units()), cameraID: alert.cameraID)
     }
 
-    private func present(_ alert: CPNavigationAlert, cameraID: Int64) {
-        shown = (alert, cameraID)
-        mapTemplate.present(navigationAlert: alert, animated: true)
+    static func content(for alert: ProximityAlertEngine.ProximityAlert, units: DistanceUnits) -> CarPlayNavigationAlerts.Content {
+        .init(titles: CarPlayCameraAlertText.titleVariants(camera: alert.camera, direction: alert.relativeDirection),
+              subtitles: CarPlayCameraAlertText.subtitleVariants(distance: alert.distance, nearbyCount: alert.nearbyCount, units: units),
+              action: CarPlayCameraAlertText.dismiss, duration: duration)
     }
 
-    /// Dismisses what's up, then presents the latest camera. A second camera
-    /// arriving meanwhile takes the first's place rather than queueing.
-    private func replace(with alert: CPNavigationAlert, cameraID: Int64) {
-        let waiting = replacingSince.map { now().timeIntervalSince($0) < Self.replaceTimeout } ?? false
-        pending = (alert, cameraID)
-        guard !waiting else { return }
-        replacingSince = now()
-        let current = generation
-        mapTemplate.dismissNavigationAlert(animated: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.running, self.generation >= current else { return }
-                self.replacingSince = nil
-                guard let next = self.pending else { return }
-                self.pending = nil
-                // Something else went up meanwhile (an arrival): leave it.
-                guard self.mapTemplate.currentNavigationAlert == nil else { return }
-                self.present(next.alert, cameraID: next.cameraID)
-            }
-        }
-    }
-
-    private func makeAlert(for alert: ProximityAlertEngine.ProximityAlert) -> CPNavigationAlert {
-        CPNavigationAlert(
-            titleVariants: CarPlayCameraAlertText.titleVariants(camera: alert.camera, direction: alert.relativeDirection),
-            subtitleVariants: CarPlayCameraAlertText.subtitleVariants(distance: alert.distance, nearbyCount: alert.nearbyCount,
-                                                                     units: units()),
-            image: Self.image(for: alert.camera.surveillanceType),
-            primaryAction: CPAlertAction(title: CarPlayCameraAlertText.dismiss, style: .cancel) { _ in },
-            secondaryAction: nil,
-            duration: Self.duration
-        )
-    }
-
-    /// Location access denied or restricted: no fixes, so no warnings and
-    /// no puck. Says so once; only over a map with nothing else up.
-    private func presentLocationOff() {
-        guard mapTemplate.currentNavigationAlert == nil else { return }
-        let alert = CPNavigationAlert(
-            titleVariants: CarPlayCameraAlertText.locationOffTitles,
-            subtitleVariants: CarPlayCameraAlertText.locationOffSubtitles,
-            image: nil,
-            primaryAction: CPAlertAction(title: CarPlayCameraAlertText.dismiss, style: .cancel) { _ in },
-            secondaryAction: nil,
-            duration: Self.duration
-        )
-        statusAlert = alert
-        mapTemplate.present(navigationAlert: alert, animated: true)
-    }
-
-    /// The banner's type symbol in the banner's colour.
-    private static func image(for type: SurveillanceType) -> UIImage? {
-        let color: UIColor = switch type {
-        case .alpr: .systemRed
-        case .camera: .systemOrange
-        case .speedCamera: .systemYellow
-        case .gunshotDetector: .systemPurple
-        default: .systemGray
-        }
-        return UIImage(systemName: type.iconName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold))?
-            .withTintColor(color, renderingMode: .alwaysOriginal)
-    }
+    static let locationOffContent = CarPlayNavigationAlerts.Content(
+        titles: CarPlayCameraAlertText.locationOffTitles, subtitles: CarPlayCameraAlertText.locationOffSubtitles,
+        action: CarPlayCameraAlertText.dismiss, duration: duration)
 }
 
-/// Whether a camera warning goes up, and how.
+/// Whether a camera is warned about: not with "Enable Alerts" off, and not
+/// again within a minute of its warning being on screen.
 struct CarPlayCameraAlertPolicy {
 
     /// The entry haptic's per-camera cooldown.
     static let cooldown: TimeInterval = 60
 
-    /// What the map template shows now.
-    enum Visible: Equatable {
-        case none
-        /// This controller's warning for a camera.
-        case camera(Int64)
-        /// Any other navigation alert: an arrival, a status alert.
-        case other
+    private var shownAt: [Int64: Date] = [:]
+
+    func shouldWarn(cameraID: Int64, alertsEnabled: Bool, now: Date) -> Bool {
+        guard alertsEnabled else { return false }
+        guard let shown = shownAt[cameraID] else { return true }
+        return now.timeIntervalSince(shown) >= Self.cooldown
     }
 
-    enum Action: Equatable {
-        case none
-        case present
-        /// Dismiss what's up, then present.
-        case replace
-    }
-
-    private var warnedAt: [Int64: Date] = [:]
-
-    mutating func decide(cameraID: Int64, alertsEnabled: Bool, visible: Visible, now: Date) -> Action {
-        guard alertsEnabled else { return .none }
-        warnedAt = warnedAt.filter { now.timeIntervalSince($0.value) < Self.cooldown }
-        guard warnedAt[cameraID] == nil, visible != .camera(cameraID) else { return .none }
-        warnedAt[cameraID] = now
-        return visible == .none ? .present : .replace
+    /// The warning for `cameraID` is on screen; the minute starts now.
+    mutating func recordShown(cameraID: Int64, now: Date) {
+        shownAt = shownAt.filter { now.timeIntervalSince($0.value) < Self.cooldown }
+        shownAt[cameraID] = now
     }
 }
 

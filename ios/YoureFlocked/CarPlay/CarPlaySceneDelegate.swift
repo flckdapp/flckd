@@ -31,6 +31,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var isDragging = false
     private var guidance: CarPlayGuidanceSession?
     private var cameraAlerts: CarPlayCameraAlerts?
+    private var navigationAlerts: CarPlayNavigationAlerts?
     private var tripFlow: CarPlayTripFlow?
     /// Detailed or overview, while guidance runs.
     private var framing = NavigationMapFraming.detailed
@@ -79,9 +80,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         framing = .detailed
         applyGuidanceAppearance(templateApplicationScene.contentStyle)
 
+        // One owner for the template's navigation alerts: the arrival and
+        // camera warnings take turns through it.
+        let navigationAlerts = CarPlayNavigationAlerts(presenter: template)
+        self.navigationAlerts = navigationAlerts
         let guidance = CarPlayGuidanceSession(
             session: AppServices.shared.navigationController,
             mapTemplate: template,
+            alerts: navigationAlerts,
             displayScale: { [weak interfaceController] in interfaceController?.carTraitCollection.displayScale ?? 2 }
         )
         guidance.onNavigatingChange = { [weak self] navigating in self?.navigatingChanged(navigating) }
@@ -110,7 +116,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // After the root template, so guidance already running on the phone
         // starts its car session on a template that is on screen.
         guidance.start()
-        let cameraAlerts = CarPlayCameraAlerts(services: AppServices.shared, mapTemplate: template)
+        let cameraAlerts = CarPlayCameraAlerts(services: AppServices.shared, alerts: navigationAlerts)
         self.cameraAlerts = cameraAlerts
         cameraAlerts.start()
         tripFlow.start()
@@ -136,6 +142,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         guidance = nil
         cameraAlerts?.stop()
         cameraAlerts = nil
+        navigationAlerts?.stop()
+        navigationAlerts = nil
         tripFlow?.onChange = nil
         tripFlow?.stop()
         tripFlow = nil
@@ -265,8 +273,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, didDismiss navigationAlert: CPNavigationAlert,
                      dismissalContext: CPNavigationAlert.DismissalContext) {
-        guidance?.alertDismissed(navigationAlert)
-        cameraAlerts?.alertDismissed(navigationAlert)
+        navigationAlerts?.didDismiss(navigationAlert)
     }
 
     // MARK: - Map Buttons

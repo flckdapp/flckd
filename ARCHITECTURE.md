@@ -1151,7 +1151,8 @@ The patterns are other apps', named where they come from:
   `nameVariants` initialiser only from 27.0 (the 26.4 and 26.5 runtimes'
   CarPlay binaries lack it), and map items before 26.4.
 - Arrival: Organic Maps' navigation alert naming the destination, with
-  Done, and the map back to browsing.
+  Done, and the map back to browsing; shown through `CarPlayNavigationAlerts`
+  (below).
 - Maneuvers show as banners over other apps (`shouldShowNotificationFor`,
   `shouldUpdateNotificationFor`); the lane strip doesn't.
 - The guidance card and trip estimates are white and light by day, black
@@ -1181,19 +1182,45 @@ others are near; Dismiss closes it, and it goes after eight seconds
 (CarPlay's minimum is five). Unlike the banner, "Enable Alerts" off
 silences it, because it pops up over the map and over other apps as a
 CarPlay notification, which is what that switch governs for notifications
-and speech; and a camera warned about in the last minute isn't warned about
-again, like the entry haptic. CarPlay shows one navigation alert at a time
-and ignores a new one while one is up (`CPMapTemplate.h`), so a new camera
-dismisses what's showing (an earlier camera, or the arrival) and then
-presents; the same camera never stacks, and the arrival dismisses a camera
-warning the same way. With another app on the car's screen,
-`shouldShowNotificationFor` lets every navigation alert through as a
-banner. The spoken warning is unchanged: its own "can see us" rule, through
-the app's voice system and its `.voicePrompt` audio session, which CarPlay
-routes to the car; the voice button's "camera warnings only" keeps it. If
-location access is denied or restricted the car says "Location is off" once,
-over a map with nothing else up. None of the car's text asks the driver to
-use the phone or open Settings (Apple's guideline 2).
+and speech; and a camera warned about in the last minute (counted from
+when its warning was on screen) isn't warned about again, like the entry
+haptic. With another app on the car's screen, `shouldShowNotificationFor`
+lets every navigation alert through as a banner. The spoken warning is
+unchanged: its own "can see us" rule, through the app's voice system and
+its `.voicePrompt` audio session, which CarPlay routes to the car; the
+voice button's "camera warnings only" keeps it. If location access is
+denied or restricted the car says "Location is off". None of the car's
+text asks the driver to use the phone or open Settings (Apple's guideline
+2).
+
+**Navigation alerts have one owner.** CarPlay shows one navigation alert at
+a time and ignores a new one while one is up (`CPMapTemplate.h`), so
+changing it is dismiss, wait for CarPlay, present. Guidance and camera
+warnings first did that each on their own and could interleave: a camera
+warning could dismiss the arrival for good, and a stale arrival record made
+the next trip dismiss a camera warning. `CarPlayNavigationAlerts` now owns
+the template's alerts. Guidance and camera warnings say what they want up,
+and it runs one dismiss-and-present at a time towards the one that should
+show:
+
+- A camera warning shows over anything: it is about the next few seconds
+  of driving. A newer camera updates the warning already on screen
+  (`updateTitleVariants(_:subtitleVariants:)`) instead of flashing it out
+  and in. Whether CarPlay restarts the eight seconds on an update isn't
+  documented. The warning carries no image so an update never leaves the
+  previous camera's icon behind.
+- The arrival shows when no camera warning does. A camera warning dismisses
+  it for the moment; when the warning goes, the arrival comes back while
+  the trip is still in its arrived state (the summary not yet dismissed,
+  no new trip, Done not pressed).
+- "Location is off" shows only when neither does, waits its turn, and once
+  the driver has seen and dismissed it, doesn't come back until access
+  changes again.
+
+An alert the driver dismissed, or that timed out, is no longer wanted; one
+the owner dismissed to make way stays wanted. If CarPlay hasn't confirmed a
+dismissal after three seconds, the owner stops waiting and carries on if
+the template is clear. It never presents over an alert it didn't put up.
 
 **Destination and trip preview.** `CarPlayTripFlow` is a view of
 `TripPlanner` and `NavigationSessionController`, followed by observation

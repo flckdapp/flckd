@@ -36,6 +36,7 @@ final class CarPlayGuidanceSession {
     private let mapTemplate: CPMapTemplate
     private let displayScale: @MainActor () -> CGFloat
     private let voiceEnabled: @MainActor () -> Bool
+    private let alerts: CarPlayNavigationAlerts
 
     /// Called when guidance starts or ends on the car, so the scene can
     /// change the bar and map buttons and the map's framing.
@@ -73,7 +74,6 @@ final class CarPlayGuidanceSession {
     private var roadName: String?
     private var maneuverState: CPManeuverState?
     private var paused = false
-    private var arrivalAlert: CPNavigationAlert?
     /// `CPManeuver.linkedLaneGuidance` is an unretained (`assign`) property,
     /// and CarPlay keeps its own strong copies of maneuvers from routes
     /// already replaced, so every lane guidance is kept until the scene
@@ -101,11 +101,13 @@ final class CarPlayGuidanceSession {
     init(
         session: NavigationSessionController,
         mapTemplate: CPMapTemplate,
+        alerts: CarPlayNavigationAlerts,
         displayScale: @escaping @MainActor () -> CGFloat,
         voiceEnabled: @escaping @MainActor () -> Bool = { VoiceSettings.fromDefaults().master }
     ) {
         self.session = session
         self.mapTemplate = mapTemplate
+        self.alerts = alerts
         self.displayScale = displayScale
         self.voiceEnabled = voiceEnabled
     }
@@ -201,6 +203,9 @@ final class CarPlayGuidanceSession {
 
     private func apply(_ inputs: Inputs) {
         refreshVoice(mode: inputs.voiceMode)
+        // The arrival stays wanted while the trip is in its arrived state:
+        // until the summary is dismissed or a new trip starts.
+        if !inputs.guidance.arrived { alerts.clearArrival() }
         for command in CarPlayGuidanceMachine.commands(guidance: inputs.guidance, car: car) {
             switch command {
             case .begin:
@@ -239,10 +244,7 @@ final class CarPlayGuidanceSession {
     // MARK: - Start And End
 
     private func begin(route: Route, destination: NavigationSessionController.Destination?, state: NavigationState?) {
-        if arrivalAlert != nil {
-            mapTemplate.dismissNavigationAlert(animated: false) { _ in }
-            arrivalAlert = nil
-        }
+        alerts.clearArrival()
         self.destination = destination
         origin = (state?.preferredUserLocation?.coordinates ?? route.geometry.first)?.clLocationCoordinate2D
         let trip = makeTrip(route: route)
@@ -291,35 +293,17 @@ final class CarPlayGuidanceSession {
     }
 
     /// Organic Maps' arrival: a navigation alert naming the destination,
-    /// with Done; the map is back to browsing behind it. CarPlay ignores a
-    /// new alert while one is up, so a camera warning still showing is
-    /// dismissed first.
+    /// with Done; the map is back to browsing behind it. Shown through
+    /// `CarPlayNavigationAlerts`, which gives way to a camera warning and
+    /// brings the arrival back after it.
     private func presentArrival() {
-        let name = destination?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let alert = CPNavigationAlert(
-            titleVariants: ["You have arrived", "Arrived"],
-            subtitleVariants: name.isEmpty ? [] : [name],
-            image: nil,
-            primaryAction: CPAlertAction(title: "Done", style: .cancel) { _ in },
-            secondaryAction: nil,
-            duration: 0
-        )
-        arrivalAlert = alert
-        guard mapTemplate.currentNavigationAlert != nil else {
-            mapTemplate.present(navigationAlert: alert, animated: true)
-            return
-        }
-        let template = mapTemplate
-        template.dismissNavigationAlert(animated: false) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, let arrival = self.arrivalAlert, template.currentNavigationAlert == nil else { return }
-                template.present(navigationAlert: arrival, animated: true)
-            }
-        }
+        alerts.showArrival(Self.arrivalContent(destinationName: destination?.name))
     }
 
-    func alertDismissed(_ alert: CPNavigationAlert) {
-        if alert === arrivalAlert { arrivalAlert = nil }
+    static func arrivalContent(destinationName: String?) -> CarPlayNavigationAlerts.Content {
+        let name = destinationName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return .init(titles: ["You have arrived", "Arrived"], subtitles: name.isEmpty ? [] : [name],
+                     action: "Done", duration: 0)
     }
 
     // MARK: - Trip
