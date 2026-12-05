@@ -49,81 +49,16 @@ final class MapViewModel {
 
     /// A rolled-up group of nearby cameras, shown as a numbered badge
     /// when too many individual markers would be on screen at once.
-    struct CameraCluster: Identifiable, Equatable {
-        let id: String
-        let latitude: Double
-        let longitude: Double
-        let count: Int
-        let spanLat: Double
-        let spanLon: Double
-
-        var coordinate: CLLocationCoordinate2D {
-            CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
-        }
-    }
+    typealias CameraCluster = CameraMapContent.Cluster
 
     /// What the map should draw: individual cameras, clusters, or a mix.
-    struct MapAnnotationContent {
-        var cameras: [SurveillanceCamera] = []
-        var clusters: [CameraCluster] = []
-    }
-
-    /// Above this many in-view markers the map rolls cameras up into
-    /// numbered cluster blocks. Rendering thousands of individual
-    /// Annotation views makes the map unresponsive and slows cold launch.
-    private let clusterThreshold = 600
+    typealias MapAnnotationContent = CameraMapContent.Content
 
     /// Cameras/clusters that should actually be rendered: filtered, culled
-    /// to the visible region (with margin), and clustered past the threshold.
+    /// to the visible region (with margin), and clustered past the threshold
+    /// (`CameraMapContent`, shared with the CarPlay map).
     func annotationContent(from allCameras: [SurveillanceCamera], filter: CameraTypeFilter) -> MapAnnotationContent {
-        let filtered = filteredCameras(from: allCameras, filter: filter)
-        guard let region = visibleRegion else {
-            return MapAnnotationContent(cameras: Array(filtered.prefix(clusterThreshold)))
-        }
-        // 30% margin so markers don't pop in right at the screen edge.
-        let padLat = region.span.latitudeDelta * 0.65
-        let padLon = region.span.longitudeDelta * 0.65
-        let center = region.center
-        let inView = filtered.filter {
-            abs($0.latitude - center.latitude) <= padLat &&
-            abs($0.longitude - center.longitude) <= padLon
-        }
-        if inView.count <= clusterThreshold {
-            return MapAnnotationContent(cameras: inView)
-        }
-
-        // Grid-cluster the padded viewport (~9x14 cells). Each non-empty
-        // cell becomes one badge at the centroid of its cameras.
-        let cols = 9.0
-        let rows = 14.0
-        let cellLon = max((padLon * 2) / cols, 1e-6)
-        let cellLat = max((padLat * 2) / rows, 1e-6)
-        let minLat = center.latitude - padLat
-        let minLon = center.longitude - padLon
-
-        var buckets: [Int: (latSum: Double, lonSum: Double, count: Int)] = [:]
-        for camera in inView {
-            let col = Int((camera.longitude - minLon) / cellLon)
-            let row = Int((camera.latitude - minLat) / cellLat)
-            let key = row &* 10_000 &+ col
-            var bucket = buckets[key] ?? (0, 0, 0)
-            bucket.latSum += camera.latitude
-            bucket.lonSum += camera.longitude
-            bucket.count += 1
-            buckets[key] = bucket
-        }
-
-        let clusters = buckets.map { key, bucket in
-            CameraCluster(
-                id: "cluster-\(key)",
-                latitude: bucket.latSum / Double(bucket.count),
-                longitude: bucket.lonSum / Double(bucket.count),
-                count: bucket.count,
-                spanLat: cellLat * 2.5,
-                spanLon: cellLon * 2.5
-            )
-        }
-        return MapAnnotationContent(clusters: clusters)
+        CameraMapContent.content(cameras: filteredCameras(from: allCameras, filter: filter), region: visibleRegion)
     }
 
     /// Tap on a cluster badge: zoom in far enough to break it apart.
@@ -151,16 +86,10 @@ final class MapViewModel {
     ) async {
         visibleRegion = region
 
-        // Use map center as fetch point (user may be panning)
-        let center = region.center
-
-        // Scale the fetch radius with the visible span so a zoomed-out view
-        // covers what the user sees, clamped to 40 km so a continent-wide
-        // view asks for at most four grid cells around the centre.
-        let latKm = region.span.latitudeDelta * 111.0
-        let lonKm = region.span.longitudeDelta * 111.0 * cos(center.latitude * .pi / 180)
-        let radiusKm = min(max(max(latKm, lonKm) * 0.6, cameraStore.fetchRadiusKm), 40)
-        await cameraStore.fetchCameras(covering: BoundingBox.around(center: center, radiusKm: radiusKm))
+        // Around the map centre (the user may be panning), scaled with the
+        // visible span and capped at 40 km (`CameraMapContent.coverageArea`).
+        await cameraStore.fetchCameras(covering: CameraMapContent.coverageArea(for: region,
+                                                                              minimumRadiusKm: cameraStore.fetchRadiusKm))
     }
 
     // MARK: - Location Tracking
