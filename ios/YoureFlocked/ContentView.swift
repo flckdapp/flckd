@@ -92,6 +92,7 @@ struct ContentView: View {
             Task { await liveActivityManager.unitsDidChange() }
         }
         .task {
+            locationManager.allowPrompts()
             locationManager.requestAuthorizationIfNeeded()
         }
         .onChange(of: scenePhase, initial: true) { _, phase in

@@ -9,8 +9,11 @@ import SwiftData
 /// `.onChange(of: isTracking)`, `ContentView`'s `.task`, `CameraMapView`'s
 /// `.task`). CarPlay can launch the app with the phone locked and its window
 /// never connected, and then none of it ran: no cached cameras, so nothing
-/// to warn about until the network answered; no location request; no Live
-/// Activity; notifications never authorised in memory.
+/// to warn about until the network answered; no Live Activity;
+/// notifications never authorised in memory. Location permission is not
+/// asked for here: prompts wait for the phone's window
+/// (`LocationManager.allowPrompts()`); an existing grant starts tracking as
+/// soon as `AppServices` builds the location manager.
 ///
 /// `start()` runs the steps the first time it is called and does nothing
 /// the next time; awaiting it waits for the Live Activity step only, as the
@@ -20,9 +23,6 @@ import SwiftData
 final class AppLaunchWork {
 
     struct Steps {
-        /// Asks for location access if it was never asked. No prompt once
-        /// answered.
-        var requestLocationAuthorization: @MainActor () -> Void
         /// Loads the SwiftData camera cache into the camera store and turns
         /// on write-through.
         var loadCameraCache: @MainActor () async -> Void
@@ -48,7 +48,6 @@ final class AppLaunchWork {
     func start() async {
         if !started {
             started = true
-            steps.requestLocationAuthorization()
             let steps = steps
             cameras = Task { @MainActor in
                 await steps.loadCameraCache()

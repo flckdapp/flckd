@@ -1254,13 +1254,20 @@ What follows from that:
 
 - Launch work no longer needs the phone's window. CarPlay can launch the
   app with the phone locked and that window never built, and the window's
-  `.task`s used to be the only place the SwiftData camera cache was loaded,
-  location access was requested and the Live Activity was started and
-  made to follow tracking. `AppLaunchWork` does all of it once per process,
-  and reads (never requests) notification authorisation, so camera
-  notifications go out after a CarPlay launch. `AppServices` owns the
-  camera cache's `ModelContainer`, and the phone's window is given the same
-  one.
+  `.task`s used to be the only place the SwiftData camera cache was loaded
+  and the Live Activity was started and made to follow tracking.
+  `AppLaunchWork` does both once per process, and reads (never requests)
+  notification authorisation, so camera notifications go out after a
+  CarPlay launch. `AppServices` owns the camera cache's `ModelContainer`,
+  and the phone's window is given the same one.
+- Location permission prompts wait for the phone's window
+  (`LocationManager.allowPrompts()`). Apple doesn't document where iOS
+  shows a prompt to an app the car launched on a locked phone, and the
+  Always upgrade is shown only once ever, so neither the When In Use
+  request nor the Always upgrade is made before the phone's window
+  appears. A grant given earlier starts tracking as soon as the location
+  manager is built. With access never asked, a CarPlay-only launch has no
+  position until the app is opened on the phone.
 - Live speech is in the foreground while the phone's window or the car's
   screen is active (`SpeechForeground`): the phone reports `scenePhase`, the
   CarPlay scene its own activation. Before, the phone locking switched

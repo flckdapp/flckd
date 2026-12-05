@@ -110,7 +110,6 @@ final class AppServices {
         let notificationManager = notificationManager
         let liveActivityManager = liveActivityManager
         return AppLaunchWork.Steps(
-            requestLocationAuthorization: { locationManager.requestAuthorizationIfNeeded() },
             loadCameraCache: {
                 guard let cameraCache else { return }
                 await cameraStore.loadFromCache(container: cameraCache)

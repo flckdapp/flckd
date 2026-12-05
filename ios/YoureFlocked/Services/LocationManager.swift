@@ -86,6 +86,15 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private var hasRequestedAlways: Bool = false
 
+    /// Whether the app may show a location permission prompt: only once the
+    /// phone's window has appeared (`allowPrompts()`). CarPlay can launch
+    /// the app with the phone locked and that window never built, and no
+    /// documentation says where iOS shows a prompt then; the Always upgrade
+    /// in particular is shown once ever, so it must not be spent on a
+    /// locked phone nobody is looking at. An existing grant still starts
+    /// tracking at once.
+    @ObservationIgnored private(set) var promptsAllowed = false
+
     /// Whether some screen asked for heading updates, so leaving navigation
     /// mode doesn't switch off the compass the map is still using.
     private var headingRequested: Bool = false
@@ -107,8 +116,16 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
 
     // MARK: - Authorization
 
+    /// Called by the phone's window when it appears.
+    func allowPrompts() {
+        promptsAllowed = true
+    }
+
+    /// Asks for When In Use if never asked, then for Always. Does nothing
+    /// until the phone's window has allowed prompts.
     func requestAuthorizationIfNeeded() {
         authorizationStatus = manager.authorizationStatus
+        guard promptsAllowed else { return }
         switch authorizationStatus {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
@@ -262,7 +279,7 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
             startTracking()
         case .authorizedWhenInUse:
             startTracking()
-            if !hasRequestedAlways {
+            if !hasRequestedAlways, promptsAllowed {
                 hasRequestedAlways = true
                 manager.requestAlwaysAuthorization()
             }

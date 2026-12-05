@@ -6,13 +6,12 @@ import XCTest
 final class AppLaunchWorkTests: XCTestCase {
 
     private final class Counts {
-        var location = 0, cache = 0, notifications = 0, activity = 0, follow = 0
+        var cache = 0, notifications = 0, activity = 0, follow = 0
         var order: [String] = []
     }
 
     private func makeWork(_ counts: Counts) -> AppLaunchWork {
         AppLaunchWork(steps: .init(
-            requestLocationAuthorization: { counts.location += 1; counts.order.append("location") },
             loadCameraCache: { counts.cache += 1; counts.order.append("cache") },
             refreshNotificationAuthorization: { counts.notifications += 1; counts.order.append("notifications") },
             liveActivityOnLaunch: { counts.activity += 1; counts.order.append("activity") },
@@ -28,12 +27,11 @@ final class AppLaunchWorkTests: XCTestCase {
         await work.start()   // the phone, later
         await work.finished()
         XCTAssertTrue(work.started)
-        XCTAssertEqual([counts.location, counts.cache, counts.notifications, counts.activity, counts.follow], [1, 1, 1, 1, 1])
+        XCTAssertEqual([counts.cache, counts.notifications, counts.activity, counts.follow], [1, 1, 1, 1])
         // Tracking is followed only after the launch cleanup.
         let activity = try XCTUnwrap(counts.order.firstIndex(of: "activity"))
         let follow = try XCTUnwrap(counts.order.firstIndex(of: "follow"))
         XCTAssertLessThan(activity, follow)
-        XCTAssertEqual(counts.order.first, "location")
     }
 
     func testAwaitingWaitsForTheLiveActivityStep() async {
