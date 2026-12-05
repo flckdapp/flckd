@@ -1,6 +1,6 @@
 # Privacy Policy — FLCKD (You're Flocked)
 
-**Last updated:** 2026-11-21
+**Last updated:** 2026-12-05
 
 FLCKD warns you when you're near surveillance cameras. This document
 describes what the code actually does, including the parts that aren't
@@ -177,6 +177,20 @@ instruction text already spoken aloud, the distance to that turn, the
 arrival time, and whether a reroute is in progress. No coordinate is in it.
 The activity is requested without a push token, so the app updates it
 itself rather than through Apple's push service, and it ends with the trip.
+
+**CarPlay.** When the phone is connected to CarPlay, the car's screen shows
+the driving map and, during guidance, the turn card. To draw them the app
+hands iOS's CarPlay framework, on the phone, the trip (your starting point
+and the destination with its name), each turn's instruction text, arrow,
+road names and exit number, lane arrows, and the distance and time to the
+next turn and to the destination. CarPlay displays them on the car's
+screen. If the car can show directions in its instrument cluster or
+head-up display, CarPlay also sends it the turn type, road names, lanes
+and distances; the app opts in to that so the directions appear in front
+of the driver. The app does not turn on route sharing or destination
+sharing, so the route line and destination are not offered to the car's
+own navigation system. Nothing here goes over the network, and what the car
+does with what it is shown is up to the car's maker.
 
 **The arrival card.** When you arrive, the app shows how long the trip took,
 how far it was, how many cameras could see you and how many reroutes happened.

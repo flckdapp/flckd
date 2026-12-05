@@ -12,8 +12,9 @@ import UIKit
 /// phone uses, so guidance started on the phone appears here, and the scene
 /// works when CarPlay launches the app with the phone's window never opened.
 ///
-/// Not built yet: the turn-by-turn templates (`CPNavigationSession`,
-/// maneuvers, estimates), destination search and trip previews.
+/// Guidance runs through `CarPlayGuidanceSession`; this class owns the bar
+/// and map buttons for each state and forwards the template's guidance
+/// callbacks. Not built yet: destination search and trip previews.
 @MainActor
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPMapTemplateDelegate {
 
@@ -26,6 +27,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var buttons: [CarPlayMapButton: CPMapButton] = [:]
     private var isPanning = false
     private var isDragging = false
+    private var guidance: CarPlayGuidanceSession?
+    /// Detailed or overview, while guidance runs.
+    private var framing = NavigationMapFraming.detailed
+    #if DEBUG
+    private var simulateMenu: CarPlaySimulateMenu?
+    #endif
+
+    private var isNavigating: Bool { guidance?.isNavigating ?? false }
 
     // MARK: - Scene
 
@@ -57,6 +66,17 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         mapViewController = map
         mapTemplate = template
         isPanning = false
+        framing = .detailed
+        applyGuidanceAppearance(templateApplicationScene.contentStyle)
+
+        let guidance = CarPlayGuidanceSession(
+            session: AppServices.shared.navigationController,
+            mapTemplate: template,
+            displayScale: { [weak interfaceController] in interfaceController?.carTraitCollection.displayScale ?? 2 }
+        )
+        guidance.onNavigatingChange = { [weak self] navigating in self?.navigatingChanged(navigating) }
+        guidance.onVoiceChange = { [weak self] in self?.refreshNavigationBar() }
+        self.guidance = guidance
         refreshButtons()
         refreshNavigationBar()
 
@@ -67,6 +87,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 Self.log.error("CarPlay root template not shown: \(error.map { String(describing: type(of: $0)) } ?? "no error", privacy: .public)")
             }
         }
+        // After the root template, so guidance already running on the phone
+        // starts its car session on a template that is on screen.
+        guidance.start()
         #if DEBUG
         installButtonScriptTrigger()
         #endif
@@ -83,6 +106,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         #if DEBUG
         removeButtonScriptTrigger()
         #endif
+        guidance?.onNavigatingChange = nil
+        guidance?.onVoiceChange = nil
+        guidance?.stop()
+        guidance = nil
+        #if DEBUG
+        simulateMenu?.stop()
+        simulateMenu = nil
+        #endif
         mapViewController?.map.onFollowingChange = nil
         mapViewController?.stop()
         window.rootViewController = nil
@@ -98,6 +129,70 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     func contentStyleDidChange(_ contentStyle: UIUserInterfaceStyle) {
         mapViewController?.apply(contentStyle: contentStyle)
+        applyGuidanceAppearance(contentStyle)
+    }
+
+    /// The guidance card and trip estimates follow the car's light or dark
+    /// setting, not the phone's.
+    private func applyGuidanceAppearance(_ contentStyle: UIUserInterfaceStyle) {
+        mapTemplate?.guidanceBackgroundColor = CarPlayGuidanceAppearance.backgroundColor(for: contentStyle)
+        mapTemplate?.tripEstimateStyle = CarPlayGuidanceAppearance.tripEstimateStyle(for: contentStyle)
+    }
+
+    // MARK: - Guidance
+
+    /// Guidance started or ended on the car. Starting shows the detailed,
+    /// heading-up following view, closes any pushed list and leaves panning;
+    /// ending goes back to the browsing buttons and the saved orientation.
+    private func navigatingChanged(_ navigating: Bool) {
+        guard let map = mapViewController?.map else { return }
+        framing = .detailed
+        map.framing = .detailed
+        if navigating {
+            if isPanning { endPanning() }
+            if (interfaceController?.templates.count ?? 0) > 1 {
+                interfaceController?.popToRootTemplate(animated: true) { _, _ in }
+            }
+            map.orientation = .headingUp
+            map.recenter()
+        } else {
+            map.orientation = NavigationMapOrientation.stored()
+        }
+        refreshButtons()
+        refreshNavigationBar()
+    }
+
+    func mapTemplateShouldProvideNavigationMetadata(_ mapTemplate: CPMapTemplate) -> Bool {
+        true
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, displayStyleFor maneuver: CPManeuver) -> CPManeuverDisplayStyle {
+        CarPlayGuidanceSession.displayStyle(for: maneuver)
+    }
+
+    /// With another app on the car's screen, CarPlay shows the next
+    /// maneuver as a banner, and updates its distance there (Apple's guide,
+    /// "shouldShowNotificationFor").
+    func mapTemplate(_ mapTemplate: CPMapTemplate, shouldShowNotificationFor maneuver: CPManeuver) -> Bool {
+        CarPlayGuidanceSession.showsNotification(for: maneuver)
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, shouldUpdateNotificationFor maneuver: CPManeuver,
+                     with travelEstimates: CPTravelEstimates) -> Bool {
+        CarPlayGuidanceSession.showsNotification(for: maneuver)
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, shouldShowNotificationFor navigationAlert: CPNavigationAlert) -> Bool {
+        true
+    }
+
+    func mapTemplateDidCancelNavigation(_ mapTemplate: CPMapTemplate) {
+        guidance?.systemCancelled()
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, didDismiss navigationAlert: CPNavigationAlert,
+                     dismissalContext: CPNavigationAlert.DismissalContext) {
+        guidance?.alertDismissed(navigationAlert)
     }
 
     // MARK: - Map Buttons
@@ -116,7 +211,17 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             orientation.store()
             map.orientation = orientation
             refreshButtons()
-        case .recenter: map.recenter()
+        case .framing:
+            framing = framing.toggled
+            map.framing = framing
+            refreshButtons()
+        case .recenter:
+            // During guidance Resume goes back to the detailed view.
+            if isNavigating {
+                framing = .detailed
+                map.framing = .detailed
+            }
+            map.recenter()
         case .pan:
             // The Done button goes up with the request rather than waiting
             // for the delegate, so panning is never shown without a way out.
@@ -130,11 +235,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     /// changes rather than each button's `isHidden`.
     private func refreshButtons() {
         guard let mapTemplate, let map = mapViewController?.map else { return }
-        buttons[.orientation]?.image = CarPlayMapButton.orientation.image(orientation: map.orientation)
-        for kind in CarPlayMapButton.allCases where kind != .orientation {
-            buttons[kind]?.image = kind.image(orientation: map.orientation)
+        for kind in CarPlayMapButton.allCases {
+            buttons[kind]?.image = kind.image(orientation: map.orientation, framing: framing)
         }
-        mapTemplate.mapButtons = CarPlayMapButton.visible(following: map.isFollowing, panning: isPanning).compactMap { buttons[$0] }
+        mapTemplate.mapButtons = CarPlayMapButton.visible(following: map.isFollowing, panning: isPanning, navigating: isNavigating)
+            .compactMap { buttons[$0] }
     }
 
     // MARK: - Navigation Bar
@@ -149,16 +254,45 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func refreshNavigationBar() {
         guard let mapTemplate else { return }
         mapTemplate.automaticallyHidesNavigationBar = CarPlayNavigationBar.automaticallyHides(panning: isPanning, dragging: isDragging)
-        mapTemplate.trailingNavigationBarButtons = CarPlayNavigationBar.trailingButtons(panning: isPanning).map { kind in
-            CPBarButton(title: kind.title) { [weak self] _ in self?.pressed(kind) }
+        mapTemplate.leadingNavigationBarButtons = CarPlayNavigationBar.leadingButtons(panning: isPanning, navigating: isNavigating)
+            .map(barButton)
+        mapTemplate.trailingNavigationBarButtons = CarPlayNavigationBar.trailingButtons(panning: isPanning, navigating: isNavigating)
+            .map(barButton)
+    }
+
+    private func barButton(_ kind: CarPlayNavigationBar.Button) -> CPBarButton {
+        if kind == .voice {
+            let voice = guidance?.voiceState ?? .init(muted: false, enabled: true)
+            let image = UIImage(systemName: CarPlayVoiceButton.symbolName(muted: voice.muted, voiceEnabled: voice.enabled),
+                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))
+            if let image {
+                let button = CPBarButton(image: image.withRenderingMode(.alwaysTemplate)) { [weak self] _ in self?.pressed(kind) }
+                button.isEnabled = CarPlayVoiceButton.isEnabled(voiceEnabled: voice.enabled)
+                return button
+            }
         }
+        return CPBarButton(title: kind.title) { [weak self] _ in self?.pressed(kind) }
     }
 
     private func pressed(_ kind: CarPlayNavigationBar.Button) {
         switch kind {
         case .done: endPanning()
+        case .voice: guidance?.toggleVoice()
+        case .end: guidance?.endFromCar()
+        #if DEBUG
+        case .simulate: showSimulateMenu()
+        #endif
         }
     }
+
+    #if DEBUG
+    private func showSimulateMenu() {
+        guard let interfaceController else { return }
+        let menu = simulateMenu ?? CarPlaySimulateMenu(session: AppServices.shared.navigationController)
+        simulateMenu = menu
+        menu.show(on: interfaceController)
+    }
+    #endif
 
     private func endPanning() {
         mapTemplate?.dismissPanningInterface(animated: true)
@@ -269,6 +403,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     #if DEBUG
     private var buttonScript: Task<Void, Never>?
     private var buttonScriptObserver: NSObjectProtocol?
+    private var debugObservers: [NSObjectProtocol] = []
 
     /// Debug only. Posting the Darwin notification
     /// `CarPlayLaunchLog.buttonScriptDarwinName` to the phone presses the map
@@ -283,6 +418,28 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.runButtonScript() }
         }
+        let commands: [(String, @MainActor (CarPlaySceneDelegate) -> Void)] = [
+            (CarPlayLaunchLog.startDriveDarwinName, { _ in
+                CarPlayLaunchLog.event("carplay.script", "step=startDrive")
+                Task { @MainActor in await CarPlayDebugDrive.start(services: AppServices.shared) }
+            }),
+            (CarPlayLaunchLog.guidanceScriptDarwinName, { $0.runGuidanceScript() }),
+            (CarPlayLaunchLog.endGuidanceDarwinName, { delegate in
+                CarPlayLaunchLog.event("carplay.script", "step=end navigating=\(delegate.isNavigating)")
+                delegate.pressed(CarPlayNavigationBar.Button.end)
+            }),
+            (CarPlayLaunchLog.simulateScriptDarwinName, { $0.runSimulateScript() }),
+        ]
+        for (name, command) in commands {
+            debugObservers.append(NotificationCenter.default.addObserver(
+                forName: CarPlayLaunchLog.requested(name), object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    command(self)
+                }
+            })
+        }
     }
 
     private func removeButtonScriptTrigger() {
@@ -291,6 +448,64 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         scriptOrigin = nil
         if let buttonScriptObserver { NotificationCenter.default.removeObserver(buttonScriptObserver) }
         buttonScriptObserver = nil
+        for observer in debugObservers { NotificationCenter.default.removeObserver(observer) }
+        debugObservers = []
+    }
+
+    /// Runs `steps` six seconds apart, logging each with the camera.
+    private func runScript(_ steps: [ScriptStep]) {
+        buttonScript?.cancel()
+        scriptOrigin = nil
+        buttonScript = Task { @MainActor [weak self] in
+            do {
+                for step in steps {
+                    guard let self else { return }
+                    let started = ContinuousClock.now
+                    CarPlayLaunchLog.event("carplay.script", "step=\(step.name) \(self.cameraSummary()) \(self.guidanceSummary())")
+                    try await step.run(self)
+                    CarPlayLaunchLog.event("carplay.script", "after=\(step.name) \(self.cameraSummary()) \(self.guidanceSummary())")
+                    try await Task.sleep(until: started + .seconds(6))
+                }
+                CarPlayLaunchLog.event("carplay.script", "step=finished")
+            } catch {
+                return
+            }
+        }
+    }
+
+    /// The guidance controls, for captures six seconds apart: the voice
+    /// button twice, the overview and back, two arrows (the map stops
+    /// following and Resume appears), then Resume.
+    private func runGuidanceScript() {
+        runScript([
+            ("voiceMute", { $0.pressed(CarPlayNavigationBar.Button.voice) }),
+            ("voiceUnmute", { $0.pressed(CarPlayNavigationBar.Button.voice) }),
+            ("overview", { $0.pressed(CarPlayMapButton.framing) }),
+            ("detailed", { $0.pressed(CarPlayMapButton.framing) }),
+            ("arrows", { delegate in
+                for _ in 0..<2 {
+                    if let template = delegate.mapTemplate { delegate.mapTemplate(template, panWith: .right) }
+                    try await Task.sleep(for: .milliseconds(700))
+                }
+            }),
+            ("resume", { $0.pressed(CarPlayMapButton.recenter) }),
+        ])
+    }
+
+    /// Opens the Simulate list, presses its switch, and closes it again.
+    private func runSimulateScript() {
+        runScript([
+            ("simulateOpen", { $0.pressed(CarPlayNavigationBar.Button.simulate) }),
+            ("simulateToggle", { $0.simulateMenu?.press(.toggle) }),
+            ("simulateClose", { delegate in delegate.interfaceController?.popToRootTemplate(animated: true) { _, _ in } }),
+        ])
+    }
+
+    /// What the script log needs about guidance: no text, no place.
+    private func guidanceSummary() -> String {
+        let session = AppServices.shared.navigationController
+        return "navigating=\(isNavigating) active=\(session.isActive) muted=\(session.isMuted) simulate=\(session.simulateDrive) "
+            + "framing=\(framing == .overview ? "overview" : "detailed") panning=\(isPanning)"
     }
 
     private typealias ScriptStep = (name: String, run: @MainActor (CarPlaySceneDelegate) async throws -> Void)

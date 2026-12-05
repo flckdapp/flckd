@@ -11,30 +11,37 @@ import UIKit
 /// the zoom buttons; the way out is the Done button the app must put in the
 /// navigation bar (`CarPlayNavigationBar`).
 enum CarPlayMapButton: CaseIterable {
-    case zoomIn, zoomOut, orientation, recenter, pan
+    case zoomIn, zoomOut, orientation, framing, recenter, pan
 
-    /// The buttons to show, in order.
-    static func visible(following: Bool, panning: Bool) -> [CarPlayMapButton] {
+    /// The buttons to show, in order. During guidance the compass gives way
+    /// to Apple Maps' guidance pair: the detailed view and the overview
+    /// (`framing`); once the driver has moved the map, recenter (Resume)
+    /// takes its place, with no timer to bring the map back.
+    static func visible(following: Bool, panning: Bool, navigating: Bool = false) -> [CarPlayMapButton] {
         if panning { return [.zoomIn, .zoomOut] }
-        return following ? [.zoomIn, .zoomOut, .orientation, .pan] : [.zoomIn, .zoomOut, .recenter, .pan]
+        let third: CarPlayMapButton = following ? (navigating ? .framing : .orientation) : .recenter
+        return [.zoomIn, .zoomOut, third, .pan]
     }
 
     /// SF Symbols available since iOS 13 or 14, as template images.
     /// `CPMapButton.h`: the focused image is made from the image's alpha.
     /// The orientation button shows the mode the map is in: an arrow with a
-    /// north line for north-up, a compass for heading-up.
-    func symbolName(orientation: NavigationMapOrientation) -> String {
+    /// north line for north-up, a compass for heading-up. The framing button
+    /// shows where it goes: the route overview from the detailed view, the
+    /// car from the overview.
+    func symbolName(orientation: NavigationMapOrientation, framing: NavigationMapFraming = .detailed) -> String {
         switch self {
         case .zoomIn: return "plus.magnifyingglass"
         case .zoomOut: return "minus.magnifyingglass"
         case .orientation: return orientation == .northUp ? "location.north.line.fill" : "safari"
+        case .framing: return framing == .detailed ? "point.topleft.down.to.point.bottomright.curvepath" : "location.north.circle"
         case .recenter: return "location.fill"
         case .pan: return "arrow.up.and.down.and.arrow.left.and.right"
         }
     }
 
-    func image(orientation: NavigationMapOrientation) -> UIImage? {
-        UIImage(systemName: symbolName(orientation: orientation),
+    func image(orientation: NavigationMapOrientation, framing: NavigationMapFraming = .detailed) -> UIImage? {
+        UIImage(systemName: symbolName(orientation: orientation, framing: framing),
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))?
             .withRenderingMode(.alwaysTemplate)
     }
@@ -42,31 +49,75 @@ enum CarPlayMapButton: CaseIterable {
 
 /// The map template's navigation bar.
 ///
-/// Empty except in panning mode, where `CPMapTemplate.h` requires the app to
-/// provide the button that leaves it. "Done" goes on the trailing side, where
-/// iOS puts the button that finishes a mode.
+/// In panning mode `CPMapTemplate.h` requires the app to provide the button
+/// that leaves it: "Done", on the trailing side, where iOS puts the button
+/// that finishes a mode. During guidance the bar is Mapbox's, Organic Maps'
+/// and CoMaps': the voice button leading and End trailing. Debug builds add
+/// a leading "Simulate" button while not navigating.
 enum CarPlayNavigationBar {
 
     enum Button: Equatable {
         case done
+        case voice
+        case end
+        #if DEBUG
+        case simulate
+        #endif
 
         var title: String {
             switch self {
             case .done: return "Done"
+            case .voice: return "Voice"
+            case .end: return "End"
+            #if DEBUG
+            case .simulate: return "Simulate"
+            #endif
             }
         }
     }
 
-    static func trailingButtons(panning: Bool) -> [Button] {
-        panning ? [.done] : []
+    static func leadingButtons(panning: Bool, navigating: Bool = false) -> [Button] {
+        if navigating { return [.voice] }
+        #if DEBUG
+        return [.simulate]
+        #else
+        return []
+        #endif
     }
 
-    /// Outside panning the bar is empty, so letting it hide changes nothing.
-    /// While panning it holds the only way out, and during a drag Mapbox
-    /// keeps it up too, so the controls don't flicker under the finger.
+    /// Done while panning, which replaces End until panning ends: End stays
+    /// one press away, and the bar has room for two.
+    static func trailingButtons(panning: Bool, navigating: Bool = false) -> [Button] {
+        if panning { return [.done] }
+        return navigating ? [.end] : []
+    }
+
+    /// Outside panning, letting the bar hide only hides buttons the driver
+    /// can bring back with a touch. While panning it holds the only way out,
+    /// and during a drag Mapbox keeps it up too, so the controls don't
+    /// flicker under the finger.
     static func automaticallyHides(panning: Bool, dragging: Bool = false) -> Bool {
         !panning && !dragging
     }
+}
+
+/// The guidance voice button, the phone's mute: the same per-trip state
+/// (`NavigationSessionController.isMuted`), so pressing either screen's
+/// button changes both. With the master Voice switch off it shows silence
+/// and is disabled, as the phone's is.
+///
+/// CoMaps' button cycles three states (all prompts, speed-camera warnings
+/// only, muted). That third state has no equivalent here: the phone's mute
+/// is a two-state, per-trip switch over all speech, and "cameras only" would
+/// need a new trip state in `VoicePlaybackContext` and a third state on the
+/// phone's button for the two screens to agree, which changes the phone.
+/// So the car mirrors the phone's two states.
+enum CarPlayVoiceButton {
+    static func symbolName(muted: Bool, voiceEnabled: Bool) -> String {
+        muted || !voiceEnabled ? "speaker.slash.fill" : "speaker.wave.2.fill"
+    }
+
+    static func isEnabled(voiceEnabled: Bool) -> Bool { voiceEnabled }
 }
 
 /// The edges of the car's screen the driving map treats as covered, kept

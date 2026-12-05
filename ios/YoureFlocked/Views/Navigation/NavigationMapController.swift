@@ -49,7 +49,7 @@ import UIKit
     /// driver has moved the map turns that view in place.
     var orientation: NavigationMapOrientation = .headingUp {
         didSet {
-            guard orientation != oldValue else { return }
+            guard orientation != oldValue, framing == .detailed else { return }
             if followState.canDriveCamera {
                 recenterStart = (CACurrentMediaTime(), map.camera)
             } else {
@@ -61,8 +61,29 @@ import UIKit
         }
     }
 
+    /// What the camera frames while following. Detailed (the phone's only
+    /// mode) follows the car in `orientation`; the overview frames the rest
+    /// of the route north-up and flat, as Apple Maps' guidance overview does,
+    /// and moves only when that frame has changed noticeably. Changing it
+    /// while following moves there; while the driver has moved the map it
+    /// takes effect at `recenter()`.
+    var framing: NavigationMapFraming = .detailed {
+        didSet {
+            guard framing != oldValue, followState.canDriveCamera else { return }
+            switch framing {
+            case .overview:
+                recenterStart = nil
+                overviewTarget = nil
+                refreshOverview()
+            case .detailed:
+                recenterStart = (CACurrentMediaTime(), map.camera)
+            }
+        }
+    }
+
     private let map = MKMapView()
     private let puck = MKPointAnnotation()
+    private var overviewTarget: (center: CLLocationCoordinate2D, distance: Double)?
     private var link: CADisplayLink?
     private weak var linkScreen: UIScreen?
     private var motion = NavigationMotion()
@@ -263,8 +284,29 @@ import UIKit
         gestureBase = nil
         isFollowing = true
         followState.recenter()
-        recenterStart = (CACurrentMediaTime(), map.camera)
+        if framing == .overview {
+            recenterStart = nil
+            overviewTarget = nil
+            refreshOverview()
+        } else {
+            recenterStart = (CACurrentMediaTime(), map.camera)
+        }
         onFollowingChange?(true)
+    }
+
+    /// Moves the overview to frame what is left of the route and the car,
+    /// when that frame has moved enough to matter. Only while the overview
+    /// is following; the display link leaves the camera alone in overview.
+    private func refreshOverview() {
+        guard framing == .overview, followState.canDriveCamera else { return }
+        var points = geometry
+        if let pose = motion.sample(at: CACurrentMediaTime()) { points.append(pose.coordinate) }
+        guard let target = NavigationCameraControls.overviewCamera(
+            points: points, visibleSize: visibleSize, viewHeight: Double(map.bounds.height)),
+            NavigationCameraControls.overviewNeedsMove(from: overviewTarget, to: target) else { return }
+        overviewTarget = target
+        map.setCamera(MKMapCamera(lookingAtCenter: target.center, fromDistance: target.distance, pitch: 0, heading: 0),
+                      animated: true)
     }
 
     /// Stops following without moving the camera.
@@ -550,6 +592,7 @@ import UIKit
         motion.receive(.init(coordinate: location.coordinates.clLocationCoordinate2D, heading: course),
                        at: CACurrentMediaTime(), route: renderRoute.isEmpty ? geometry : renderRoute, onRoute: snapshot.isOnRoute)
         ready = true
+        refreshOverview()
     }
 
     private func sameGeometry(_ a: [CLLocationCoordinate2D], _ b: [CLLocationCoordinate2D]) -> Bool {
@@ -577,7 +620,7 @@ import UIKit
             // Following uses a screen-anchored puck. MapKit lays out
             // annotations separately from camera rendering, so moving both
             // coordinates on one callback still permits a screen-space hop.
-            if followState.canDriveCamera {
+            if followState.canDriveCamera, framing == .detailed {
                 var center = pose.coordinate
                 var followDistance = distance
                 let targetHeading = orientation.followHeading(course: pose.heading)
@@ -639,7 +682,7 @@ import UIKit
     private func endInteraction() { followState.endInteraction() }
 
     func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
-        if !followState.canDriveCamera {
+        if !followState.canDriveCamera || framing == .overview {
             lastMapHeading = .nan
             if let pose = motion.sample(at: CACurrentMediaTime()) {
                 positionPuck(pose, on: mapView)
@@ -648,7 +691,7 @@ import UIKit
     }
 
     private func positionPuck(_ pose: NavigationMotion.Pose, on map: MKMapView) {
-        if followState.canDriveCamera, recenterStart == nil {
+        if followState.canDriveCamera, framing == .detailed, recenterStart == nil {
             // Heading-up turns the map with the car, so the puck points up;
             // north-up keeps the map still and turns the puck.
             followingPuck.transform = CGAffineTransform(rotationAngle: (pose.heading - map.camera.heading) * .pi / 180)

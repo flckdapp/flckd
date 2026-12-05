@@ -486,6 +486,15 @@ final class TripPlanner {
         }
     }
 
+    #if DEBUG
+    /// Debug only: plans to `place` as the destination without adding it to
+    /// recents, for CarPlay's scripted drive (`CarPlayDebugSimulation`).
+    func debugPlan(to place: MKMapItem) async -> PlanOutcome {
+        destination = place
+        return await plan(to: place)
+    }
+    #endif
+
     // MARK: - Reset
 
     /// Hides the current error, keeping the destination for a retry.

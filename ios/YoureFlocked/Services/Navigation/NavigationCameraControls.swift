@@ -9,6 +9,15 @@ enum NavigationPanDirection: CaseIterable, Sendable {
     case up, down, left, right
 }
 
+/// What the camera frames while it follows. Detailed follows the car; the
+/// overview is Apple Maps' guidance overview: north-up and flat, framing the
+/// rest of the route. The phone only uses detailed.
+enum NavigationMapFraming: Sendable {
+    case detailed, overview
+
+    var toggled: NavigationMapFraming { self == .detailed ? .overview : .detailed }
+}
+
 /// Pure camera arithmetic for the driving map's buttons and host insets.
 ///
 /// CarPlay delivers no touches to its window, so the map is panned and zoomed
@@ -161,6 +170,47 @@ enum NavigationCameraControls {
     static func metersPerPoint(distance: Double, viewHeight: Double) -> Double {
         guard distance.isFinite, distance > 0, viewHeight.isFinite, viewHeight > 0 else { return 1 }
         return distance * groundSpanPerDistance / viewHeight
+    }
+
+    // MARK: - Overview
+
+    /// The overview keeps this share of the visible map as a margin around
+    /// the remaining route.
+    static let overviewPadding = 1.2
+    /// The overview never comes closer than the city follow camera, so the
+    /// last few hundred metres still read as an overview.
+    static let minimumOverviewDistance = 450.0
+
+    /// The north-up, flat camera that fits `points` inside the visible part
+    /// of the map: the centre of their bounding box, from the distance whose
+    /// ground scale (`metersPerPoint`) fits both sides with a margin. Nil
+    /// without points or a visible area.
+    static func overviewCamera(points: [CLLocationCoordinate2D], visibleSize: CGSize, viewHeight: Double)
+        -> (center: CLLocationCoordinate2D, distance: Double)? {
+        let valid = points.filter { CLLocationCoordinate2DIsValid($0) }
+        guard !valid.isEmpty, visibleSize.width > 0, visibleSize.height > 0, viewHeight.isFinite, viewHeight > 0 else { return nil }
+        let mapPoints = valid.map(MKMapPoint.init)
+        let minX = mapPoints.map(\.x).min() ?? 0, maxX = mapPoints.map(\.x).max() ?? 0
+        let minY = mapPoints.map(\.y).min() ?? 0, maxY = mapPoints.map(\.y).max() ?? 0
+        let center = MKMapPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2).coordinate
+        let metersPerMapPoint = MKMetersPerMapPointAtLatitude(center.latitude)
+        let width = (maxX - minX) * metersPerMapPoint
+        let height = (maxY - minY) * metersPerMapPoint
+        let perPoint = max(width / Double(visibleSize.width), height / Double(visibleSize.height)) * overviewPadding
+        let distance = perPoint * viewHeight / groundSpanPerDistance
+        guard distance.isFinite else { return nil }
+        return (center, min(maximumDistance, max(minimumOverviewDistance, distance)))
+    }
+
+    /// Whether the overview should move to a newly computed camera: when its
+    /// centre has moved a tenth of the view's distance or its distance by a
+    /// tenth. Each fix shortens the remaining route a little, and moving the
+    /// map for every one of those would make it creep.
+    static func overviewNeedsMove(from old: (center: CLLocationCoordinate2D, distance: Double)?,
+                                  to new: (center: CLLocationCoordinate2D, distance: Double)) -> Bool {
+        guard let old, old.distance > 0 else { return true }
+        let moved = MKMapPoint(old.center).distance(to: MKMapPoint(new.center))
+        return moved > old.distance * 0.1 || abs(new.distance - old.distance) > old.distance * 0.1
     }
 
     /// Whether two cameras are, to within a metre and a tenth of a degree,

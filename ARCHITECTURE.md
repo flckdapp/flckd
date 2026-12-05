@@ -901,7 +901,9 @@ The app is a CarPlay navigation app (entitlement
 `com.apple.developer.carplay-maps`, set in `project.yml`). So far the car
 shows the driving map: the same route, puck, cameras and following camera as
 the phone while guidance runs, and the car's position on the map when it
-doesn't. Guidance is started on the phone for now.
+doesn't. While guidance runs the car also has the turn card, lanes, trip
+estimates, the voice button and End. Guidance is started on the phone for
+now; destination entry on the car is still to come.
 
 **Scenes.** Info.plist declares a static scene manifest with two roles. The
 phone's `UIWindowSceneSessionRoleApplication` entry names no delegate, so
@@ -1035,6 +1037,87 @@ ahead on a 240-point-tall car screen as on the phone, at about 1 m per point
 instead of 0.3. That keeps the look-ahead the speed curve was tuned for, so
 the constants are unchanged.
 
+**Guidance.** `CarPlayGuidanceSession` follows `NavigationSessionController`
+the way the map feed does (`withObservationTracking`), so it doesn't matter
+which screen started the trip: when guidance becomes active it starts a
+`CPNavigationSession` with a `CPTrip` for the route (at connect, if the trip
+was already running), and when guidance ends it calls `finishTrip` after an
+arrival or `cancelTrip` otherwise. End on the car stops guidance at once,
+as End does on the phone, and `mapTemplateDidCancelNavigation` (the car's
+own navigation taking over) stops it too, as Apple requires. Which of
+begin, reroute, pause, resume, update, finish and cancel to do is decided by
+the pure `CarPlayGuidanceMachine` from the controller's state and the car's,
+comparing routes by point count, step count and length rather than whole.
+
+The patterns are other apps', named where they come from:
+
+- One `CPManeuver` per route step, built when a route is installed and
+  all added to the session with their lane guidance for the instrument
+  cluster (CoMaps), in route order as `CPNavigationSession.h` requires: each
+  step's maneuver, then its lane-strip maneuver, which carries the same
+  maneuver type, junction and traffic side so a cluster doesn't show an
+  unknown turn. Images are drawn for the current step and the three after
+  it, not the whole route at once. Valhalla puts the upcoming maneuver in the current
+  step's banner, so step `i`'s maneuver has step `i`'s length and duration
+  as its `initialTravelEstimates`, set once; CarPlay counts down from them
+  (Ferrostar's `CarPlayModels`).
+- The card is set only when what it shows changes (Ferrostar): the current
+  step's maneuver, then the lane strip, then the next maneuver when it comes
+  soon. "Soon" is the line the phone's spoken countdown draws: a step shorter
+  than the last countdown distance (a quarter mile, or 200 m in metric) gets
+  no countdown of its own (`CarPlayGuidance.isClose`).
+- Instruction variants longest first, as Apple's guide shows ("Turn Right on
+  Solar Circle" … "Turn Right"): the action joined to the banner text, the
+  banner text (the phone card's text), then the action alone. With an exit
+  number an attributed variant adds an exit badge; `highwayExitLabel` gets
+  "Exit 12B". The arrow is the phone's SF Symbol, drawn as a light/dark
+  `UIImageAsset` as `CPManeuver.h` asks.
+- Lanes go in the second slot as a 120 x 18 point strip with no text and the
+  symbol-only style (Apple's guide; CoMaps' strip, preferred lanes bright,
+  others dimmed), plus `CPLaneGuidance`/`CPLane` for the cluster. Valhalla
+  only sometimes emits lanes in its OSRM banners: a local query found lane
+  data at most intersections but a lane banner on one step in ten, so the
+  strip is often absent where the road has lanes.
+- Cluster metadata is on (`mapTemplateShouldProvideNavigationMetadata`):
+  maneuver type, junction type, traffic side, the road after the maneuver,
+  the current road name and the maneuver state, continue → initial →
+  prepare → execute as Apple's guide orders them: continue until the
+  phone's first spoken countdown for the step (2 km when it has none),
+  prepare within 500 m and execute within 50 m (Organic Maps).
+- Step and trip estimates go out only when what they display changes
+  (Apple: "only when significant changes occur"), in the app's units with
+  Ferrostar's rounding. Non-finite and negative values become 0; trip time
+  is at least 60 seconds so it never reads 0 min (Mapbox).
+- Reroute: `pauseTrip(for: .rerouting)` while Ferrostar reroutes, then
+  `resumeTrip(updatedRouteSegments:currentSegment:rerouteReason:)` with the
+  new route's maneuvers (iOS 26.4 and later; `resumeTrip(updatedRouteInformation:)`
+  before, whose route information needs a lane guidance even when empty, as
+  Organic Maps found). The segment is only passed to resume, never added
+  with `addRouteSegments`, and carries no coordinates; route sharing is
+  opted into through `mapTemplateShouldProvideRouteSharing`, which the app
+  doesn't implement. Trips use waypoints from iOS 26.4, with the
+  `nameVariants` initialiser only from 27.0 (the 26.4 and 26.5 runtimes'
+  CarPlay binaries lack it), and map items before 26.4.
+- Arrival: Organic Maps' navigation alert naming the destination, with
+  Done, and the map back to browsing.
+- Maneuvers show as banners over other apps (`shouldShowNotificationFor`,
+  `shouldUpdateNotificationFor`); the lane strip doesn't.
+- The guidance card and trip estimates are white and light by day, black
+  and dark by night, following the car's `contentStyle` (Mapbox's defaults).
+
+During guidance the bar is the voice button (leading) and End (trailing).
+The voice button is the phone's mute, the same per-trip state, so both
+screens agree; with the master Voice switch off it shows silence and is
+disabled, as on the phone. CoMaps cycles a third state, camera warnings
+only; that would need a new trip state and a third state on the phone's
+button, so the car has the phone's two. The map buttons are Apple Maps'
+guidance set: zoom in, zoom out, the detailed/overview toggle and pan;
+recenter (Resume) replaces the toggle once the map has moved, and returns
+to the detailed view. Detailed is the heading-up 3D follow camera whatever
+the browsing orientation is; the overview (`NavigationMapController.framing`)
+is north-up and flat, framing the rest of the route and the car, and moves
+only when that frame changes by a tenth. The phone never sets the overview.
+
 **Lifecycle with two scenes.** With a scene-based app, `UIApplication`'s
 active and background notifications describe the app as a whole, and
 `applicationState` reports its most active scene. While the car's scene is
@@ -1044,11 +1127,10 @@ background teardown don't run, and code that asks whether the app is active
 is told yes. SwiftUI's `scenePhase` is still the phone window's own. Which of
 these should follow the car is open; nothing has been changed yet.
 
-**Not built yet.** `CPNavigationSession` with maneuvers, lanes and travel
-estimates; destination search, recents and trip previews in the car; camera
-warnings as `CPNavigationAlert`; the Dashboard and instrument cluster scenes;
-starting the Live Activity when CarPlay launches the app without the phone's
-window.
+**Not built yet.** Destination search, recents and trip previews in the
+car; camera warnings as `CPNavigationAlert`; the Dashboard and instrument
+cluster scenes; starting the Live Activity when CarPlay launches the app
+without the phone's window.
 
 Debug builds log the launch order under unified logging category `launch`
 (`CarPlayLaunchLog`): `App.init`, `AppServices`, `didFinishLaunching`, every
@@ -1064,7 +1146,16 @@ Posting the Darwin notification `io.vws.app.flckd.debug.carPlayButtonScript`
 sequence through the CarPlay delegate every six seconds (compass, zoom,
 recenter, three arrows each way, a drag, a held arrow), logging the camera
 as metre offsets from where it started, so behaviour can be checked from
-car-screen captures without touching the car. The iOS Simulator can't show a CarPlay
+car-screen captures without touching the car. Four more names do the same
+for guidance: `carPlayStartDrive` plans to a synthetic point 2 km from the
+current fix (trying four bearings) and starts guidance, `carPlayGuidanceScript`
+presses the voice button twice, the overview and back, two arrows and
+Resume, `carPlayEndGuidance` presses End, and `carPlaySimulateScript` opens
+the Simulate list and presses its switch. Debug builds also have the phone
+route card's "Simulate drive" box on the car: a leading "Simulate" bar
+button while not navigating opens a list with the switch and the speed and
+time rows, reading and writing the same controller flag and UserDefaults
+keys as the phone (`CarPlaySimulateMenu`). The iOS Simulator can't show a CarPlay
 screen, so the launch argument `-carPlayPreview` replaces the phone's window
 with the CarPlay map controller at each of Apple's four CarPlay Simulator
 presets, with the dock and button column simulated and the same button

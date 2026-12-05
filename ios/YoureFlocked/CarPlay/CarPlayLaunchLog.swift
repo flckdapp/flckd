@@ -85,19 +85,43 @@ enum CarPlayLaunchLog {
     static let buttonScriptDarwinName = "io.vws.app.flckd.debug.carPlayButtonScript"
     static let buttonScriptRequested = Notification.Name("CarPlayButtonScriptRequested")
 
-    /// Forwards the Darwin notification to `NotificationCenter` on the main
-    /// queue, where the scene delegate listens.
+    /// Starts a simulated drive to a synthetic nearby destination
+    /// (`CarPlayDebugDrive`).
+    static let startDriveDarwinName = "io.vws.app.flckd.debug.carPlayStartDrive"
+    /// Runs the guidance script: voice button, overview and back, a pan and
+    /// Resume.
+    static let guidanceScriptDarwinName = "io.vws.app.flckd.debug.carPlayGuidanceScript"
+    /// Presses End on the car.
+    static let endGuidanceDarwinName = "io.vws.app.flckd.debug.carPlayEndGuidance"
+    /// Opens the Simulate list and presses its switch.
+    static let simulateScriptDarwinName = "io.vws.app.flckd.debug.carPlaySimulateScript"
+
+    static let darwinNames = [buttonScriptDarwinName, startDriveDarwinName, guidanceScriptDarwinName,
+                              endGuidanceDarwinName, simulateScriptDarwinName]
+
+    /// The `NotificationCenter` name a Darwin notification is forwarded as.
+    static func requested(_ darwinName: String) -> Notification.Name {
+        darwinName == buttonScriptDarwinName ? buttonScriptRequested : Notification.Name(darwinName)
+    }
+
+    /// Forwards each debug Darwin notification to `NotificationCenter` on
+    /// the main queue, where the scene delegate listens.
     static func installButtonScriptTrigger() {
         guard !installedTrigger else { return }
         installedTrigger = true
-        CFNotificationCenterAddObserver(
-            CFNotificationCenterGetDarwinNotifyCenter(), nil,
-            { _, _, _, _, _ in
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(name: CarPlayLaunchLog.buttonScriptRequested, object: nil)
-                }
-            },
-            buttonScriptDarwinName as CFString, nil, .deliverImmediately)
+        for darwinName in darwinNames {
+            CFNotificationCenterAddObserver(
+                CFNotificationCenterGetDarwinNotifyCenter(), nil,
+                { _, _, name, _, _ in
+                    guard let name = name?.rawValue as String? else { return }
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            NotificationCenter.default.post(name: CarPlayLaunchLog.requested(name), object: nil)
+                        }
+                    }
+                },
+                darwinName as CFString, nil, .deliverImmediately)
+        }
     }
 
     private static var installedTrigger = false
