@@ -107,10 +107,8 @@ struct CameraMapView: View {
         }
         .task {
             _ = await notificationManager.requestAuthorization()
-            await cameraStore.loadFromCache(container: modelContext.container)
-            // Write-through: successful fetches persist automatically so the
-            // next launch has cameras even if Overpass is down.
-            cameraStore.cacheContainer = modelContext.container
+            // The camera cache and its write-through are loaded once per
+            // process by `AppLaunchWork`, for this window or CarPlay.
             await loadSuspectedLocations()
         }
     }
