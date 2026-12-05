@@ -378,6 +378,45 @@ enum CarPlayGuidance {
     static func stepKey(distance: Double, seconds: Double, units: DistanceUnits) -> EstimateKey {
         EstimateKey(distance: displayDistance(distance, units: units), minutes: Int((clean(seconds) / 60).rounded()))
     }
+
+    // MARK: - Progress
+
+    /// How many of the installed route's steps a state has completed, or nil
+    /// when the state doesn't describe that route: until Ferrostar publishes
+    /// a new route's first state, the state still describes the old one.
+    static func completedSteps(routeSteps: [RouteStep], remaining: [RouteStep]?) -> Int? {
+        guard let remaining, !remaining.isEmpty, remaining.count <= routeSteps.count else { return nil }
+        let completed = routeSteps.count - remaining.count
+        guard routeSteps[completed] == remaining[0] else { return nil }
+        return completed
+    }
+
+    /// The estimate for the maneuver on the card: which step's maneuver it
+    /// belongs to and how far and long until it.
+    struct ManeuverEstimate: Equatable {
+        var step: Int
+        var distance: Double
+        var seconds: Double
+    }
+
+    /// The maneuver estimate a state gives, or nil when it gives none.
+    ///
+    /// - It belongs to the maneuver on the card (`cardStep`), and only when
+    ///   the state describes that step: a state from another route or step
+    ///   would put its distance under the wrong maneuver.
+    /// - Only with a banner. Ferrostar drops the banner while the car is
+    ///   completely off the route, because the distance it still reports is
+    ///   measured from the car's projection onto a road it has left. The
+    ///   phone's Live Activity takes its turn distance from the same updates
+    ///   and only those with a banner (`FerrostarCore` calls the widget
+    ///   provider only then), so counting that distance down on the car's card
+    ///   would have the two cards disagree until the car was back on the
+    ///   route or rerouted. The card keeps its last estimate instead.
+    static func maneuverEstimate(completed: Int?, cardStep: Int?, hasBanner: Bool,
+                                 distance: Double, seconds: Double) -> ManeuverEstimate? {
+        guard hasBanner, let completed, completed == cardStep else { return nil }
+        return ManeuverEstimate(step: completed, distance: distance, seconds: seconds)
+    }
 }
 
 // MARK: - Session State Machine

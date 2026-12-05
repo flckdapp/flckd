@@ -21,7 +21,9 @@ import os
 ///   the current step's maneuver, the lane strip and the "Then" maneuver
 ///   (`CarPlayGuidance.slots`); CarPlay counts each maneuver's
 ///   `initialTravelEstimates` down by itself between estimate updates;
-/// - sends step and trip estimates only when what they show changes;
+/// - sends step and trip estimates only when what they show changes, the
+///   step's to the maneuver on the card and only from updates with a banner,
+///   the same updates the Live Activity's turn distance comes from;
 /// - pauses for rerouting and resumes with the new route.
 ///
 /// Everything here is main-actor; Ferrostar values are only read.
@@ -220,8 +222,9 @@ final class CarPlayGuidanceSession {
                 resume(state: inputs.state)
             case .update:
                 if let state = inputs.state {
-                    updateCard(state: state)
-                    updateEstimates(state: state)
+                    let completed = completedSteps(state: state)
+                    updateCard(state: state, completed: completed)
+                    updateEstimates(state: state, completed: completed)
                 }
             case .finish:
                 navigation?.finishTrip()
@@ -497,17 +500,12 @@ final class CarPlayGuidanceSession {
     // MARK: - Card
 
     private func completedSteps(state: NavigationState) -> Int? {
-        guard let route = installedRoute, let remaining = state.remainingSteps, !remaining.isEmpty,
-              remaining.count <= route.steps.count else { return nil }
-        let completed = route.steps.count - remaining.count
-        // Until Ferrostar publishes the new route's first state, the state
-        // still describes the old one.
-        guard route.steps[completed] == remaining[0] else { return nil }
-        return completed
+        guard let route = installedRoute else { return nil }
+        return CarPlayGuidance.completedSteps(routeSteps: route.steps, remaining: state.remainingSteps)
     }
 
-    private func updateCard(state: NavigationState) {
-        guard let navigation, let route = installedRoute, let completed = completedSteps(state: state) else { return }
+    private func updateCard(state: NavigationState, completed: Int?) {
+        guard let navigation, let route = installedRoute, let completed else { return }
         let units = DistanceUnits.selected()
         // The strip shows while the banner shows lanes, drawn from the
         // step's planned lanes, so every lane maneuver and guidance on the
@@ -558,7 +556,7 @@ final class CarPlayGuidanceSession {
                                  timeRemaining: CarPlayGuidance.tripSeconds(seconds))
     }
 
-    private func updateEstimates(state: NavigationState) {
+    private func updateEstimates(state: NavigationState, completed: Int?) {
         guard let navigation, let trip, let progress = state.currentProgress else { return }
         let units = DistanceUnits.selected()
         let newTrip = CarPlayGuidance.tripKey(distance: progress.distanceRemaining, seconds: progress.durationRemaining, units: units)
@@ -567,13 +565,19 @@ final class CarPlayGuidanceSession {
             mapTemplate.updateEstimates(tripEstimates(distance: progress.distanceRemaining,
                                                       seconds: progress.durationRemaining, units: units), for: trip)
         }
-        guard let primary = navigation.upcomingManeuvers.first else { return }
-        let newStep = CarPlayGuidance.stepKey(distance: progress.distanceToNextManeuver,
-                                              seconds: progress.durationToNextManeuver, units: units)
+        // Sent to the maneuver `updateCard` put on the card for this state,
+        // never to whatever the card held before.
+        guard shown?.generation == generation,
+              let estimate = CarPlayGuidance.maneuverEstimate(
+                completed: completed, cardStep: shown?.slots.step,
+                hasBanner: state.currentVisualInstruction != nil,
+                distance: progress.distanceToNextManeuver, seconds: progress.durationToNextManeuver),
+              planned.indices.contains(estimate.step) else { return }
+        let newStep = CarPlayGuidance.stepKey(distance: estimate.distance, seconds: estimate.seconds, units: units)
         if newStep != stepKey {
             stepKey = newStep
-            navigation.updateEstimates(estimates(distance: progress.distanceToNextManeuver,
-                                                 seconds: progress.durationToNextManeuver, units: units), for: primary)
+            navigation.updateEstimates(estimates(distance: estimate.distance, seconds: estimate.seconds, units: units),
+                                       for: planned[estimate.step])
         }
     }
 

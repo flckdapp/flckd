@@ -1212,7 +1212,14 @@ The patterns are other apps', named where they come from:
 - Step and trip estimates go out only when what they display changes
   (Apple: "only when significant changes occur"), in the app's units with
   Ferrostar's rounding. Non-finite and negative values become 0; trip time
-  is at least 60 seconds so it never reads 0 min (Mapbox).
+  is at least 60 seconds so it never reads 0 min (Mapbox). The step
+  estimate goes to the maneuver on the card for that state, and only from
+  updates that carry a banner: Ferrostar drops the banner while the car is
+  completely off the route, because the distance it still reports is
+  measured from the car's projection onto a road it has left, and the Live
+  Activity's turn distance only updates with a banner. Without that rule the
+  car's card counted down while the Live Activity held its last distance
+  (`DashboardTurnDistanceTests`).
 - Reroute: `pauseTrip(for: .rerouting)` while Ferrostar reroutes, then
   `resumeTrip(updatedRouteSegments:currentSegment:rerouteReason:)` with the
   new route's maneuvers (iOS 26.4 and later; `resumeTrip(updatedRouteInformation:)`
