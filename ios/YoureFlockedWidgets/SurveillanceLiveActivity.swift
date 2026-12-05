@@ -476,12 +476,10 @@ struct SurveillanceLiveActivity: Widget {
         return localizedDistanceText(meters, units: state.resolvedDistanceUnits)
     }
 
-    /// Units arrive in the payload; legacy payloads resolve to imperial.
+    /// Units arrive in the payload; legacy payloads resolve to imperial. The
+    /// turn distance's update throttle rounds with the same function.
     private func localizedDistanceText(_ meters: Double, units: DistanceUnits) -> String {
-        let formatter = MKDistanceFormatter()
-        formatter.unitStyle = .abbreviated
-        formatter.units = units.formatterUnits
-        return formatter.string(fromDistance: max(0, meters))
+        units.turnDistanceText(meters)
     }
 
     private func cameraTypeIcon(_ type: String) -> String {

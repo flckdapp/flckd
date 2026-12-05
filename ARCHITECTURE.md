@@ -1499,6 +1499,15 @@ on the Dashboard. CarPlay turns off buttons in it, so it has none. The
 payload is unchanged. Where CarPlay places the card, and any guidance
 banner it draws over it, are CarPlay's layout, not the app's.
 
+The two turn distances on the Dashboard, CarPlay's maneuver card and this
+card, come from the same Ferrostar updates and round the same way
+(`MKDistanceFormatter` and Ferrostar's rounding agree for imperial
+distances). The Live Activity's turn update is throttled on the text it
+draws, so it changes on the same fix as CarPlay's card; metre buckets had
+it lag by up to 50 m. After a reroute the spinner stays until Ferrostar's
+first instruction on the new route, rather than going away with the old
+route's turn still in the payload (`NavigationActivityFeed`).
+
 **Not built yet.** The instrument cluster scene. The app already provides
 the cluster and head-up display's metadata
 (`mapTemplateShouldProvideNavigationMetadata`).

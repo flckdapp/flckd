@@ -47,19 +47,8 @@ final class LiveActivityManager {
     /// The camera half as the next push would carry it.
     var cameraFields: CameraActivityFields { lastCameraFields }
 
-    /// The guidance numbers from the last Ferrostar instruction, `nil` when no
-    /// trip is running. Always the newest known values, including the ones the
-    /// throttle decided not to spend a push on: a camera update that follows
-    /// carries them for free.
-    private var navigationFields: NavigationActivityFields?
-
-    /// Owned here rather than passed with each instruction: Ferrostar stops
-    /// handing over instructions while the driver is completely off the route,
-    /// which is exactly when a reroute runs, so the flag has to be settable
-    /// without one.
-    private var navigationRerouting = false
-
-    private var navigationThrottle = NavigationUpdateThrottle()
+    /// The guidance half: the newest turn, the reroute flag and the throttle.
+    private var navigation = NavigationActivityFeed()
     private var lastUnits: DistanceUnits = .selected()
 
     /// The radius the camera path last asked for, so an activity requested by
@@ -135,23 +124,24 @@ final class LiveActivityManager {
             maneuverCode: maneuverCode,
             instruction: instruction,
             distanceToNextTurnMeters: distanceToNextTurn,
-            eta: etaSecondsRemaining.map { Date.now.addingTimeInterval($0) },
-            isRerouting: navigationRerouting
+            eta: etaSecondsRemaining.map { Date.now.addingTimeInterval($0) }
         )
-        await pushNavigation(fields)
+        let units = DistanceUnits.selected()
+        let worthPushing = navigation.receive(fields, units: units)
+        await pushNavigation(worthPushing: worthPushing, units: units)
     }
 
-    /// Shows or hides the reroute spinner on the running Live Activity.
+    /// Shows the reroute spinner on the running Live Activity at once. It
+    /// goes away with the next instruction rather than straight away
+    /// (`NavigationActivityFeed.setRerouting`).
     func setNavigationRerouting(_ rerouting: Bool) async {
-        navigationRerouting = rerouting
-        guard var fields = navigationFields else { return }
-        fields.isRerouting = rerouting
-        await pushNavigation(fields)
+        let units = DistanceUnits.selected()
+        let worthPushing = navigation.setRerouting(rerouting, units: units)
+        guard navigation.fields != nil else { return }
+        await pushNavigation(worthPushing: worthPushing, units: units)
     }
 
-    private func pushNavigation(_ fields: NavigationActivityFields) async {
-        navigationFields = fields
-
+    private func pushNavigation(worthPushing: Bool, units: DistanceUnits) async {
         guard let id = currentActivityID else {
             // A trip can run with camera tracking switched off, in which case
             // nobody has requested an activity yet. The turn is worth a lock
@@ -165,23 +155,20 @@ final class LiveActivityManager {
             currentActivityID = id
             isActivityRunning = true
             navigationOwnsActivity = true
-            navigationThrottle.recordPush(of: fields)
+            navigation.recordPush(units: units)
             return
         }
 
-        let units = DistanceUnits.selected()
         let unitsChanged = lastUnits != units
         lastUnits = units
-        guard navigationThrottle.shouldPush(fields) || unitsChanged else { return }
+        guard worthPushing || unitsChanged else { return }
 
         await Self.updateActivity(id: id, state: composedState())
     }
 
     /// Takes the turn off the Live Activity when guidance stops.
     func clearNavigation() async {
-        navigationFields = nil
-        navigationRerouting = false
-        navigationThrottle.reset()
+        navigation.reset()
 
         guard let id = currentActivityID else { return }
 
@@ -204,9 +191,7 @@ final class LiveActivityManager {
         currentActivityID = nil
         isActivityRunning = false
         navigationOwnsActivity = false
-        navigationFields = nil
-        navigationRerouting = false
-        navigationThrottle.reset()
+        navigation.reset()
         lastCameraFields = CameraActivityFields()
 
         await Self.endActivity(id: id)
@@ -215,7 +200,7 @@ final class LiveActivityManager {
     // MARK: - Content
 
     private func composedState() -> SurveillanceActivityAttributes.ContentState {
-        LiveActivityContent.compose(camera: lastCameraFields, navigation: navigationFields, units: .selected())
+        LiveActivityContent.compose(camera: lastCameraFields, navigation: navigation.fields, units: .selected())
     }
 
     func unitsDidChange() async {

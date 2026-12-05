@@ -107,61 +107,70 @@ final class LiveActivityComposeTests: XCTestCase {
     func testTheFirstUpdateOfATripIsAlwaysPushed() {
         var throttle = NavigationUpdateThrottle()
 
-        XCTAssertTrue(throttle.shouldPush(navigation))
-        XCTAssertFalse(throttle.shouldPush(navigation))
+        XCTAssertTrue(throttle.shouldPush(navigation, units: .imperial))
+        XCTAssertFalse(throttle.shouldPush(navigation, units: .imperial))
     }
 
     func testANewInstructionIsAlwaysPushed() {
         var throttle = NavigationUpdateThrottle()
-        XCTAssertTrue(throttle.shouldPush(navigation))
+        XCTAssertTrue(throttle.shouldPush(navigation, units: .imperial))
 
         var next = navigation
         next.instruction = "Turn left onto Example Avenue"
         next.maneuverCode = ManeuverType.left.rawValue
 
-        XCTAssertTrue(throttle.shouldPush(next))
+        XCTAssertTrue(throttle.shouldPush(next, units: .imperial))
     }
 
-    /// Inside 200 m the buckets are 25 m, because that is where the number is
-    /// changing fastest and being read hardest.
-    func testADistanceInsideTheSameCloseInBucketIsDropped() {
+    /// The distance is pushed on exactly the update where the drawn text
+    /// changes, and on no other: the Live Activity never shows a stale number
+    /// once a new one would read differently, and never spends an update on
+    /// one that reads the same. With the old 50 m buckets the card kept
+    /// "6.0 mi" for up to 50 m after CarPlay's card read "5.9 mi".
+    func testADistanceIsPushedExactlyWhenItsDrawnTextChanges() {
+        for units in DistanceUnits.allCases {
+            var throttle = NavigationUpdateThrottle()
+            var shown: String?
+            var meters = 16_000.0
+            while meters >= 0 {
+                let text = units.turnDistanceText(meters)
+                XCTAssertEqual(throttle.shouldPush(withDistance: meters, units: units), text != shown,
+                               "\(units) at \(meters) m: on screen \(shown ?? "nothing"), now \(text)")
+                shown = text
+                meters -= 7
+            }
+        }
+    }
+
+    /// Far from the turn the drawn text changes every tenth of a mile, so a
+    /// six-mile step costs about sixty distance updates where 50 m buckets
+    /// spent about two hundred.
+    func testFarOutTheTextThrottleSpendsFewerUpdatesThanBuckets() {
         var throttle = NavigationUpdateThrottle()
-        XCTAssertTrue(throttle.shouldPush(withDistance: 170))
-
-        XCTAssertFalse(throttle.shouldPush(withDistance: 162))
-        XCTAssertFalse(throttle.shouldPush(withDistance: 151))
-        XCTAssertTrue(throttle.shouldPush(withDistance: 149))
+        var pushes = 0
+        var meters = 9_700.0
+        while meters >= 300 {
+            if throttle.shouldPush(withDistance: meters, units: .imperial) { pushes += 1 }
+            meters -= 1
+        }
+        XCTAssertLessThanOrEqual(pushes, 60)
+        XCTAssertGreaterThanOrEqual(pushes, 55)
     }
 
-    func testTheBucketIsTwiceAsWideFurtherOut() {
+    func testTheDistanceTextIsTheWidgetsText() {
+        XCTAssertEqual(NavigationUpdateThrottle.distanceText(forMeters: 9_495, units: .imperial),
+                       DistanceUnits.imperial.turnDistanceText(9_495))
+        XCTAssertEqual(NavigationUpdateThrottle.distanceText(forMeters: -5, units: .metric),
+                       DistanceUnits.metric.turnDistanceText(0))
+        XCTAssertNil(NavigationUpdateThrottle.distanceText(forMeters: nil, units: .imperial))
+        XCTAssertNil(NavigationUpdateThrottle.distanceText(forMeters: .nan, units: .imperial))
+    }
+
+    func testAChangeOfUnitsIsPushed() {
         var throttle = NavigationUpdateThrottle()
-        XCTAssertTrue(throttle.shouldPush(withDistance: 940))
-
-        XCTAssertFalse(throttle.shouldPush(withDistance: 920))
-        XCTAssertFalse(throttle.shouldPush(withDistance: 901))
-        XCTAssertTrue(throttle.shouldPush(withDistance: 899))
-
-        XCTAssertEqual(NavigationUpdateThrottle.distanceBucket(forMeters: 174), 150)
-        XCTAssertEqual(NavigationUpdateThrottle.distanceBucket(forMeters: 175), 175)
-        XCTAssertEqual(NavigationUpdateThrottle.distanceBucket(forMeters: 949), 900)
-        XCTAssertEqual(NavigationUpdateThrottle.distanceBucket(forMeters: 950), 950)
-    }
-
-    /// Two bucket sizes meeting in the middle must not produce the same bucket:
-    /// with plain indices, 190 m and 350 m would collide and the update that
-    /// crossed between them would be dropped.
-    func testTheTwoBucketSizesDoNotCollide() {
-        XCTAssertNotEqual(
-            NavigationUpdateThrottle.distanceBucket(forMeters: 190),
-            NavigationUpdateThrottle.distanceBucket(forMeters: 350)
-        )
-        XCTAssertEqual(NavigationUpdateThrottle.distanceBucket(forMeters: 190), 175)
-        XCTAssertEqual(NavigationUpdateThrottle.distanceBucket(forMeters: 350), 350)
-        XCTAssertEqual(NavigationUpdateThrottle.distanceBucket(forMeters: 199), 175)
-        XCTAssertEqual(NavigationUpdateThrottle.distanceBucket(forMeters: 200), 200)
-        XCTAssertNil(NavigationUpdateThrottle.distanceBucket(forMeters: nil))
-        XCTAssertNil(NavigationUpdateThrottle.distanceBucket(forMeters: .nan))
-        XCTAssertEqual(NavigationUpdateThrottle.distanceBucket(forMeters: -5), 0)
+        XCTAssertTrue(throttle.shouldPush(withDistance: 9_495, units: .imperial))
+        XCTAssertFalse(throttle.shouldPush(withDistance: 9_495, units: .imperial))
+        XCTAssertTrue(throttle.shouldPush(withDistance: 9_495, units: .metric))
     }
 
     func testANewArrivalMinuteIsPushed() {
@@ -186,23 +195,23 @@ final class LiveActivityComposeTests: XCTestCase {
     /// stops making sense, so it never waits for a bucket.
     func testTheRerouteFlagIsPushedBothWays() {
         var throttle = NavigationUpdateThrottle()
-        XCTAssertTrue(throttle.shouldPush(navigation))
+        XCTAssertTrue(throttle.shouldPush(navigation, units: .imperial))
 
         var rerouting = navigation
         rerouting.isRerouting = true
-        XCTAssertTrue(throttle.shouldPush(rerouting))
-        XCTAssertFalse(throttle.shouldPush(rerouting))
-        XCTAssertTrue(throttle.shouldPush(navigation))
+        XCTAssertTrue(throttle.shouldPush(rerouting, units: .imperial))
+        XCTAssertFalse(throttle.shouldPush(rerouting, units: .imperial))
+        XCTAssertTrue(throttle.shouldPush(navigation, units: .imperial))
     }
 
     func testResettingForgetsWhatIsOnScreen() {
         var throttle = NavigationUpdateThrottle()
-        XCTAssertTrue(throttle.shouldPush(navigation))
-        XCTAssertFalse(throttle.shouldPush(navigation))
+        XCTAssertTrue(throttle.shouldPush(navigation, units: .imperial))
+        XCTAssertFalse(throttle.shouldPush(navigation, units: .imperial))
 
         throttle.reset()
 
-        XCTAssertTrue(throttle.shouldPush(navigation))
+        XCTAssertTrue(throttle.shouldPush(navigation, units: .imperial))
     }
 
     /// A newly requested activity carries its first fields in the request
@@ -210,22 +219,90 @@ final class LiveActivityComposeTests: XCTestCase {
     func testRecordingAPushMadeElsewhereSuppressesTheNextIdenticalOne() {
         var throttle = NavigationUpdateThrottle()
 
-        throttle.recordPush(of: navigation)
+        throttle.recordPush(of: navigation, units: .imperial)
 
-        XCTAssertFalse(throttle.shouldPush(navigation))
+        XCTAssertFalse(throttle.shouldPush(navigation, units: .imperial))
+    }
+
+    // MARK: - Feed
+
+    func testTheSpinnerIsPushedAtOnceAndCarriedByEveryPayload() {
+        var feed = NavigationActivityFeed()
+        XCTAssertTrue(feed.receive(navigation, units: .imperial))
+
+        XCTAssertTrue(feed.setRerouting(true, units: .imperial))
+        XCTAssertEqual(feed.fields?.isRerouting, true)
+
+        // Instructions that arrive meanwhile keep it.
+        XCTAssertFalse(feed.receive(navigation, units: .imperial))
+        XCTAssertEqual(feed.fields?.isRerouting, true)
+    }
+
+    /// After a reroute the turn held is the old route's. Taking the spinner
+    /// away on its own would put that turn and its distance back on screen
+    /// while CarPlay's card shows the new route's maneuver, so the spinner
+    /// stays until the next instruction, which brings the new turn with it.
+    func testEndingARerouteWaitsForTheNextInstructionInsteadOfShowingTheOldTurn() {
+        var feed = NavigationActivityFeed()
+        XCTAssertTrue(feed.receive(navigation, units: .imperial))
+        XCTAssertTrue(feed.setRerouting(true, units: .imperial))
+
+        XCTAssertFalse(feed.setRerouting(false, units: .imperial), "the old turn was pushed without the spinner")
+        XCTAssertEqual(feed.fields?.isRerouting, true, "a camera update would have shown the old turn")
+        XCTAssertEqual(feed.fields?.instruction, navigation.instruction)
+
+        var newRoute = navigation
+        newRoute.instruction = "Turn left onto Example Avenue"
+        newRoute.distanceToNextTurnMeters = 9_495
+        XCTAssertTrue(feed.receive(newRoute, units: .imperial))
+        XCTAssertEqual(feed.fields?.isRerouting, false)
+        XCTAssertEqual(feed.fields?.instruction, newRoute.instruction)
+    }
+
+    /// The same next instruction, unchanged, is still pushed: what is on
+    /// screen is the spinner.
+    func testTheFirstInstructionAfterARerouteIsPushedEvenWhenItIsTheSameTurn() {
+        var feed = NavigationActivityFeed()
+        XCTAssertTrue(feed.receive(navigation, units: .imperial))
+        XCTAssertTrue(feed.setRerouting(true, units: .imperial))
+        XCTAssertFalse(feed.setRerouting(false, units: .imperial))
+
+        XCTAssertTrue(feed.receive(navigation, units: .imperial))
+        XCTAssertEqual(feed.fields?.isRerouting, false)
+    }
+
+    func testTheSpinnerWithNoTurnYetHasNothingToPush() {
+        var feed = NavigationActivityFeed()
+        XCTAssertFalse(feed.setRerouting(true, units: .imperial))
+        XCTAssertNil(feed.fields)
+        XCTAssertTrue(feed.receive(navigation, units: .imperial))
+        XCTAssertEqual(feed.fields?.isRerouting, true)
+    }
+
+    func testResettingTheFeedEndsTheTrip() {
+        var feed = NavigationActivityFeed()
+        XCTAssertTrue(feed.receive(navigation, units: .imperial))
+        XCTAssertTrue(feed.setRerouting(true, units: .imperial))
+
+        feed.reset()
+
+        XCTAssertNil(feed.fields)
+        XCTAssertFalse(feed.rerouting)
+        XCTAssertTrue(feed.receive(navigation, units: .imperial))
+        XCTAssertEqual(feed.fields?.isRerouting, false)
     }
 }
 
 private extension NavigationUpdateThrottle {
 
-    mutating func shouldPush(withDistance meters: Double) -> Bool {
+    mutating func shouldPush(withDistance meters: Double, units: DistanceUnits = .imperial) -> Bool {
         var fields = NavigationActivityFields(
             maneuverCode: ManeuverType.right.rawValue,
             instruction: "Turn right onto Test Street",
             eta: Date(timeIntervalSinceReferenceDate: 800_000_000)
         )
         fields.distanceToNextTurnMeters = meters
-        return shouldPush(fields)
+        return shouldPush(fields, units: units)
     }
 
     mutating func shouldPush(withETA eta: Date?) -> Bool {
@@ -235,6 +312,6 @@ private extension NavigationUpdateThrottle {
             distanceToNextTurnMeters: 400
         )
         fields.eta = eta
-        return shouldPush(fields)
+        return shouldPush(fields, units: .imperial)
     }
 }
