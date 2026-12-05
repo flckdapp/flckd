@@ -26,36 +26,49 @@ final class CarPlayIdleCameras {
 
     /// How far the car moves between coverage requests.
     static let coverageStep: CLLocationDistance = 1000
+    /// How long to wait after a request that left cells unloaded (the
+    /// store's five-second floor dropped it, or the network failed) before
+    /// asking again from wherever the car is. Longer than the floor, so the
+    /// retry isn't dropped too, and slow enough not to hammer a server
+    /// that is down; the store retries a failed fetch on its own as well.
+    static let retryDelay: TimeInterval = 10
 
     private let source: @MainActor () -> [SurveillanceCamera]
     private let filter: @MainActor () -> CameraTypeFilter
-    private let cover: (@MainActor (CLLocationCoordinate2D) async -> Void)?
+    private let cover: (@MainActor (CLLocationCoordinate2D) async -> Bool)?
+    private let now: @MainActor () -> Date
 
     private var lastSource: [SurveillanceCamera] = []
     private var lastFilter: CameraTypeFilter?
     private var selection: [SurveillanceCamera] = []
     private var coverageAnchor: CLLocationCoordinate2D?
+    private var retryAt: Date?
     private var covering: Task<Void, Never>?
 
     /// - Parameters:
     ///   - source: every camera loaded. Read inside the map feed's
     ///     observation, so a fetch rebuilds the car's snapshot.
     ///   - filter: the user's camera-type filter.
-    ///   - cover: loads the cells around a coordinate; nil to load nothing.
+    ///   - cover: loads the cells around a coordinate and says whether
+    ///     they are all loaded now; nil to load nothing.
     init(
         source: @escaping @MainActor () -> [SurveillanceCamera],
         filter: @escaping @MainActor () -> CameraTypeFilter = { CameraTypeFilter.fromDefaults() },
-        cover: (@MainActor (CLLocationCoordinate2D) async -> Void)? = nil
+        cover: (@MainActor (CLLocationCoordinate2D) async -> Bool)? = nil,
+        now: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.source = source
         self.filter = filter
         self.cover = cover
+        self.now = now
     }
 
     /// Over the app's camera store.
     convenience init(cameraStore: CameraStore) {
         self.init(source: { cameraStore.cameras }, cover: { coordinate in
-            await cameraStore.fetchCameras(covering: BoundingBox.around(center: coordinate, radiusKm: cameraStore.fetchRadiusKm))
+            let area = BoundingBox.around(center: coordinate, radiusKm: cameraStore.fetchRadiusKm)
+            await cameraStore.fetchCameras(covering: area)
+            return cameraStore.cellsNeedingFetch(GridCell.covering(area)).isEmpty
         })
     }
 
@@ -82,12 +95,22 @@ final class CarPlayIdleCameras {
         return NavigationMotion.distance(anchor, here) >= coverageStep
     }
 
+    /// The anchor moves only once the area around it is loaded. A request
+    /// that left cells unloaded is retried from the car's position after
+    /// `retryDelay`, not a kilometre later.
     private func coverIfNeeded(_ here: CLLocationCoordinate2D) {
         guard let cover, covering == nil, Self.needsCoverage(from: coverageAnchor, to: here) else { return }
-        coverageAnchor = here
+        if let retryAt, now() < retryAt { return }
+        retryAt = nil
         covering = Task { @MainActor [weak self] in
-            await cover(here)
-            self?.covering = nil
+            let loaded = await cover(here)
+            guard let self, !Task.isCancelled else { return }
+            self.covering = nil
+            if loaded {
+                self.coverageAnchor = here
+            } else {
+                self.retryAt = self.now().addingTimeInterval(Self.retryDelay)
+            }
         }
     }
 }

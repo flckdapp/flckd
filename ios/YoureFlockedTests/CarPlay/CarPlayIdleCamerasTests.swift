@@ -41,6 +41,10 @@ final class NavigationCameraDiffTests: XCTestCase {
 @MainActor
 final class CarPlayIdleCamerasTests: XCTestCase {
 
+    private final class Clock {
+        var now = Date(timeIntervalSince1970: 1_000)
+    }
+
     private final class Input {
         var store: [SurveillanceCamera] = []
         var filter = CameraTypeFilter.all
@@ -78,6 +82,7 @@ final class CarPlayIdleCamerasTests: XCTestCase {
         let idle = CarPlayIdleCameras(source: { [] }, cover: { coordinate in
             requested.append(coordinate)
             done.fulfill()
+            return true
         })
         _ = idle.cameras(near: nil)
         XCTAssertTrue(requested.isEmpty, "no fix, nothing to cover")
@@ -97,6 +102,49 @@ final class CarPlayIdleCamerasTests: XCTestCase {
         _ = idle.cameras(near: fix(north: 1_100))
         await fulfillment(of: [done], timeout: 5)
         XCTAssertEqual(requested.count, 2)
+        idle.stop()
+    }
+
+    /// A request the store dropped (its five-second floor) or that failed
+    /// leaves the anchor where it was and is retried from the car's
+    /// position after the retry delay, not a kilometre later.
+    func testAnUnloadedAreaIsAskedForAgainAfterTheRetryDelay() async {
+        let clock = Clock()
+        var results = [false, true]
+        var requested = 0
+        var done = XCTestExpectation(description: "first, dropped")
+        let idle = CarPlayIdleCameras(source: { [] }, cover: { _ in
+            requested += 1
+            done.fulfill()
+            return results.removeFirst()
+        }, now: { clock.now })
+        _ = idle.cameras(near: fix())
+        await fulfillment(of: [done], timeout: 5)
+        await Task.yield()
+
+        let none = XCTestExpectation(description: "too soon")
+        none.isInverted = true
+        done = none
+        clock.now += CarPlayIdleCameras.retryDelay - 1
+        _ = idle.cameras(near: fix(north: 20))
+        await fulfillment(of: [none], timeout: 0.3)
+        XCTAssertEqual(requested, 1)
+
+        done = XCTestExpectation(description: "retried")
+        clock.now += 2
+        _ = idle.cameras(near: fix(north: 40))
+        await fulfillment(of: [done], timeout: 5)
+        XCTAssertEqual(requested, 2)
+        await Task.yield()
+
+        // Loaded now: the next request waits for the next kilometre.
+        let quiet = XCTestExpectation(description: "covered")
+        quiet.isInverted = true
+        done = quiet
+        clock.now += 60
+        _ = idle.cameras(near: fix(north: 600))
+        await fulfillment(of: [quiet], timeout: 0.3)
+        XCTAssertEqual(requested, 2)
         idle.stop()
     }
 

@@ -1025,6 +1025,9 @@ that once starved the main actor. Proximity detection loads only the
 whole-degree cell the car is in, so the idle map also asks the store, every
 kilometre, for the cells within the fetch radius, as the phone's map does
 for its visible region; the store fetches only cells it hasn't loaded. The
+kilometre counts from the last request that left the area loaded: one the
+store dropped (its five-second floor) or that failed is retried from the
+car's position ten seconds later. The
 map draws a puck
 without a route already; it now removes the destination pin when a snapshot
 has none, since the car keeps one map across trips, and hides the puck until
