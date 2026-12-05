@@ -186,7 +186,9 @@ struct SurveillanceLiveActivity: Widget {
     /// Apple's guidelines. Cameras come first: during guidance CarPlay
     /// already draws the turn on the Dashboard's map card, and the camera
     /// warning is the reason the app is in the car. Nothing in it is a
-    /// button, since CarPlay turns them off.
+    /// button, since CarPlay turns them off. CarPlay text states the
+    /// condition only, so a stale activity says "Paused" here, without the
+    /// lock screen's and Dynamic Island's "Open app to resume alerts".
     @ViewBuilder
     private func smallView(context: ActivityViewContext<SurveillanceActivityAttributes>) -> some View {
         let state = context.state
@@ -198,9 +200,6 @@ struct SurveillanceLiveActivity: Widget {
                         .font(.headline)
                         .foregroundStyle(.secondary)
                 }
-                Text("Open app to resume alerts")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             } else {
                 smallCameraRow(state)
                 if state.hasNavigation {
