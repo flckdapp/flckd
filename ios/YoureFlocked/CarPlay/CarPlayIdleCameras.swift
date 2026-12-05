@@ -20,8 +20,8 @@ import MapKit
 /// the cells within the store's fetch radius. The store fetches whole-degree
 /// grid cells it hasn't loaded and does nothing for the rest; nothing in a
 /// request is derived from the position (PRIVACY.md). Proximity detection
-/// asks only for the cell the car is in, so without this the map would show
-/// nothing across a cell boundary 1 km away until the car crossed it.
+/// asks for the same cells on every fix, so this mostly finds them loaded;
+/// it keeps the map's coverage from depending on that.
 ///
 /// It also loads what the driver looks at, as the phone's map does: each
 /// time the car map's markers are reconciled for a new region it asks for

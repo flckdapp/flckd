@@ -341,7 +341,11 @@ travelled half the search radius from the centre of what's cached. Distance
 rather than a timer, so it scales with speed and does nothing while parked.
 Camera data used to be loaded once and never refreshed, so driving out of
 that first box meant every camera beyond it was invisible to both warnings
-and routing, with nothing to say so.
+and routing, with nothing to say so. Each refetch asks for every
+whole-degree cell within the fetch radius of the car, so the next cell is
+loaded about 5 km before its edge. Asking only for the car's own cell left a
+camera just past an edge unknown until the car had crossed it: one 100 m in
+was first warned about at 70 m.
 
 ### Routing runs on the device
 
@@ -1082,11 +1086,11 @@ region to `CarPlayIdleCameras`, which asks the store for the region's
 coverage area (the phone's: scaled with the span, at least the fetch radius
 and at most 40 km, so at most four whole-degree cells around the centre),
 one request at a time with the newest region waiting, and asks again ten
-seconds after one that left cells unloaded. Proximity detection loads only
-the cell the car is in, so the car's surroundings are also asked for every
-kilometre, within the fetch radius; the store fetches only cells it hasn't
-loaded. The kilometre counts from the last request that left the area
-loaded: one the store dropped (its five-second floor) or that failed is
+seconds after one that left cells unloaded. The car's surroundings are also
+asked for every kilometre, within the fetch radius, as proximity detection
+asks for them on every fix; the store fetches only cells it hasn't loaded.
+The kilometre counts from the last request that left the area loaded: one
+the store dropped (its five-second floor) or that failed is
 retried from the car's position ten seconds later. The
 map draws a puck
 without a route already; it now removes the destination pin when a snapshot

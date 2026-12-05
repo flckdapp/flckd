@@ -224,8 +224,10 @@ final class CameraStore {
         }
     }
 
-    /// Fetch the cell the user is in. Used by the proximity engine on every
-    /// location update; a no-op until the user crosses into a new cell.
+    /// Fetch the cell a coordinate is in; a no-op while that cell is loaded.
+    /// The proximity engine asks for the cells within the fetch radius
+    /// instead (`fetchCameras(covering:)`), so a cell is loaded before the
+    /// car reaches its edge.
     @MainActor
     func fetchCameras(around coordinate: CLLocationCoordinate2D) async {
         await fetch(cells: [GridCell(containing: coordinate)])

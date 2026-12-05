@@ -32,7 +32,8 @@ Please open an issue.
   downloaded with your routing region and is the same for everyone. Other
   camera data, and speed cameras before you have a region, is requested by
   whole-degree grid cell (about 111 km by 85 km), so the most a camera-data
-  server learns is which cell you are in.
+  server learns is which cell you are in, and when you come within a few
+  kilometres of the next one.
 - The routing map packs are static files in a Cloudflare R2 bucket. There is
   no server of mine in the path, so nothing of mine sees or logs the
   request. Cloudflare does see your IP address and which pack you fetched,
@@ -235,7 +236,7 @@ enforces that.
 | Destination | What it receives | When |
 |---|---|---|
 | **DeFlock CDN**<br>`cdn.deflock.me` | The public camera index, then the 20-degree ALPR data tile or tiles that intersect the grid cell being loaded. A tile name reveals a coarse area, not an exact position. | While the app is open: when a cell is loaded and its tile is missing or out of date |
-| **OpenStreetMap Overpass**<br>`overpass.deflock.org`, then `overpass-api.de` if that fails | A fallback only. One whole-degree grid cell, as four integers: for speed cameras until you have downloaded a routing region, and for every camera type while the DeFlock CDN is unavailable. The cell is fixed to the global degree grid, not to you: every phone in the same cell sends the same bytes. The query is sent in the request body, not the URL. | Only in those two cases, the first time you are in a cell, view one on the map (the phone's or the car's; the car's also loads the cells within the fetch radius of the car), or plan a route through one; then not again for that cell for a day. Never if you have a region and DeFlock is up |
+| **OpenStreetMap Overpass**<br>`overpass.deflock.org`, then `overpass-api.de` if that fails | A fallback only. One whole-degree grid cell, as four integers: for speed cameras until you have downloaded a routing region, and for every camera type while the DeFlock CDN is unavailable. The cell is fixed to the global degree grid, not to you: every phone in the same cell sends the same bytes. The query is sent in the request body, not the URL. | Only in those two cases, the first time you are in a cell or within the fetch radius (5 km by default) of one, view one on the map (the phone's or the car's), or plan a route through one; then not again for that cell for a day. Never if you have a region and DeFlock is up |
 | **Apple (MapKit)** | Map tiles for the area you're viewing. When you type a search, on the phone or on the CarPlay screen, the text you type plus, once the app has a location fix, a 50 km square centred on where you are; when you pick a result, which result you picked. For a nearby search (Gas, Food, Coffee, Parking, EV Charging), the category's name, as if typed, plus a square from 4 to 30 km across centred on where you are. | While the map, the route search or the navigation screen is open, and when you search or pick a nearby category, on the phone or on the CarPlay screen |
 | **Tile server**<br>default `tiles.flckd.app` (a Cloudflare R2 bucket), configurable | The catalog, which region pack you're downloading, and the national speed-camera file, which is the same for everyone. Nothing about your position. | When you open Offline Routing in Settings, and while a region download is running. Once you have downloaded a region, also once a day when the app opens, to check for updates; with "Update Automatically" on (the default), newer regions download on Wi-Fi and a newer speed-camera file on any network. |
 | **ALPRWatch**<br>`alprwatch.org` | Nothing about you. A static file download. | Only if you switch on "Show Suspected Locations", which is off by default |
@@ -422,8 +423,9 @@ your phone. There's no push server.
 - Download a routing region. It brings the speed-camera file, and from then
   on the app doesn't ask Overpass for speed cameras at all. Until then the
   speed-camera query goes out as soon as the app has your position, for the
-  whole-degree grid cell you are in, unless that cell was loaded in the last
-  day; panning the map to a new cell sends that cell. Display filters hide
+  whole-degree grid cell you are in and any cell within the fetch radius,
+  unless that cell was loaded in the last day; panning the map to a new cell
+  sends that cell. Display filters hide
   cameras and their alerts, but do not stop camera downloads: routing still
   needs the full camera data. ALPR data comes from
   DeFlock's 20-degree tiles, which reveal an even coarser area.

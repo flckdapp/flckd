@@ -44,6 +44,9 @@ final class LiveActivityManager {
     /// already knows rather than with zeros.
     private var lastCameraFields = CameraActivityFields()
 
+    /// The camera half as the next push would carry it.
+    var cameraFields: CameraActivityFields { lastCameraFields }
+
     /// The guidance numbers from the last Ferrostar instruction, `nil` when no
     /// trip is running. Always the newest known values, including the ones the
     /// throttle decided not to spend a push on: a camera update that follows

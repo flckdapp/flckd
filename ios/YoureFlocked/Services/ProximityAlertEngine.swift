@@ -582,12 +582,19 @@ final class ProximityAlertEngine {
     /// store throttles and can drop a request; against its real state a
     /// dropped fetch is simply retried on the next location update instead of
     /// being lost until the user has travelled another full step.
+    ///
+    /// It asks for every whole-degree cell within the fetch radius, not just
+    /// the one the car is in, the same request the car's map makes. Asking
+    /// only for the car's own cell meant a camera just past a cell edge was
+    /// unknown until the car had crossed the edge and the cell had loaded:
+    /// one 100 m past the edge was first warned about at 70 m.
     private func refreshCamerasIfNeeded(
         around coordinate: CLLocationCoordinate2D,
         cameraStore: CameraStore
     ) {
+        let area = BoundingBox.around(center: coordinate, radiusKm: cameraStore.fetchRadiusKm)
         guard let covered = cameraStore.lastFetchBounds else {
-            Task { await cameraStore.fetchCameras(around: coordinate) }
+            Task { await cameraStore.fetchCameras(covering: area) }
             return
         }
 
@@ -599,7 +606,7 @@ final class ProximityAlertEngine {
         let step = cameraStore.fetchRadiusKm * 1000 * cameraRefreshFraction
         guard here.distance(from: centre) >= step else { return }
 
-        Task { await cameraStore.fetchCameras(around: coordinate) }
+        Task { await cameraStore.fetchCameras(covering: area) }
     }
 
     // MARK: - Exit Grace Timer
