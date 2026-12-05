@@ -24,7 +24,7 @@ struct NavigationSnapshot {
     var destinationCoordinate: CLLocationCoordinate2D?
     var cameras: [SurveillanceCamera] = []
     var status: NavigationStatus = .quiet
-    var isMuted: Bool = false
+    var voiceMode: TripVoiceMode = .all
     var voiceEnabled: Bool = true
 }
 
@@ -67,7 +67,7 @@ extension NavigationSnapshot {
             destinationCoordinate: session.destination?.coordinate,
             cameras: cameras,
             status: Self.status(of: session, showsRerouteResult: showsRerouteResult),
-            isMuted: session.isMuted,
+            voiceMode: session.voiceMode,
             voiceEnabled: voiceEnabled
         )
     }

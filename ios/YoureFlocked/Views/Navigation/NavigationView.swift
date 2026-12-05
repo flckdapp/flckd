@@ -41,7 +41,7 @@ struct NavigationView: View {
                 NavigationDrivingView(
                     snapshot: snapshot,
                     proximityBannerShowing: proximityEngine.activeAlert != nil,
-                    onToggleMute: { navigationController.toggleMute() },
+                    onToggleMute: { navigationController.cycleVoiceMode() },
                     onEnd: { navigationController.stop() }
                 )
                 .transition(.opacity)
@@ -198,15 +198,15 @@ struct NavigationDrivingView: View {
 
     private var muteButton: some View {
         Button(action: onToggleMute) {
-            Image(systemName: snapshot.isMuted || !snapshot.voiceEnabled ? "speaker.slash.fill" : "speaker.wave.2.fill")
+            Image(systemName: snapshot.voiceMode.symbolName(voiceEnabled: snapshot.voiceEnabled))
                 .font(.title3)
-                .foregroundStyle(snapshot.isMuted ? AnyShapeStyle(.secondary) : AnyShapeStyle(NavigationPalette.accent))
+                .foregroundStyle(snapshot.voiceMode == .muted ? AnyShapeStyle(.secondary) : AnyShapeStyle(NavigationPalette.accent))
                 .frame(width: 46, height: 46)
                 .background(.quaternary, in: Circle())
         }
         .buttonStyle(.plain)
         .disabled(!snapshot.voiceEnabled)
-        .accessibilityLabel(!snapshot.voiceEnabled ? "Voice off in Settings" : snapshot.isMuted ? "Unmute trip speech" : "Mute trip speech")
+        .accessibilityLabel(snapshot.voiceMode.accessibilityLabel(voiceEnabled: snapshot.voiceEnabled))
         .accessibilityIdentifier("navigation-mute")
     }
 
@@ -235,6 +235,32 @@ struct NavigationDrivingView: View {
         let distance = format.distance(progress.distanceRemaining)
         let arrival = format.arrival(in: progress.durationRemaining)
         return "\(distance) \u{00B7} arrives \(arrival)"
+    }
+}
+
+// MARK: - Voice Button
+
+/// How both driving screens draw the trip's voice button. With the master
+/// Voice switch off it shows silence whatever the trip's mode, and the
+/// button is disabled.
+extension TripVoiceMode {
+    func symbolName(voiceEnabled: Bool) -> String {
+        guard voiceEnabled else { return "speaker.slash.fill" }
+        switch self {
+        case .all: return "speaker.wave.2.fill"
+        case .camerasOnly: return "speaker.badge.exclamationmark.fill"
+        case .muted: return "speaker.slash.fill"
+        }
+    }
+
+    /// What the next press does.
+    func accessibilityLabel(voiceEnabled: Bool) -> String {
+        guard voiceEnabled else { return "Voice off in Settings" }
+        switch self {
+        case .all: return "Speak camera warnings only"
+        case .camerasOnly: return "Mute trip speech"
+        case .muted: return "Unmute trip speech"
+        }
     }
 }
 
@@ -314,7 +340,7 @@ private enum NavigationPreview {
             destinationCoordinate: geometry.last,
             cameras: cameras,
             status: .quiet,
-            isMuted: false
+            voiceMode: .all
         )
     }
 }
@@ -330,7 +356,7 @@ private enum NavigationPreview {
 #Preview("Rerouting, Muted, With A Warning") {
     var snapshot = NavigationPreview.snapshot
     snapshot.status = .rerouting
-    snapshot.isMuted = true
+    snapshot.voiceMode = .muted
 
     return NavigationDrivingView(
         snapshot: snapshot,

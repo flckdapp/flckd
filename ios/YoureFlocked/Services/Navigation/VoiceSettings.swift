@@ -7,6 +7,32 @@ enum VoicePromptKind: Equatable, Sendable {
 struct VoicePlaybackContext: Equatable, Sendable {
     var navigating = false
     var tripMuted = false
+    /// The trip's voice button is on "camera warnings only": every prompt
+    /// but camera warnings is silent.
+    var tripCamerasOnly = false
+}
+
+extension VoicePlaybackContext {
+    /// The context for a trip whose voice button is in `voiceMode`.
+    init(navigating: Bool, voiceMode: TripVoiceMode) {
+        self.init(navigating: navigating, tripMuted: voiceMode == .muted, tripCamerasOnly: voiceMode == .camerasOnly)
+    }
+}
+
+/// The driving screens' voice button, per trip: everything, camera
+/// warnings only, or nothing. CoMaps' three states, in its order. In memory
+/// only; Settings' switches are separate and never written by it.
+enum TripVoiceMode: Equatable, Sendable {
+    case all, camerasOnly, muted
+
+    /// What one press of the button changes to.
+    var next: TripVoiceMode {
+        switch self {
+        case .all: return .camerasOnly
+        case .camerasOnly: return .muted
+        case .muted: return .all
+        }
+    }
 }
 
 /// One permission policy for producers and the player. Preview is an explicit
@@ -31,6 +57,9 @@ struct VoiceSettings: Equatable, Sendable {
     func allows(_ kind: VoicePromptKind, context: VoicePlaybackContext) -> Bool {
         if kind == .preview { return !context.navigating }
         guard master, !context.tripMuted else { return false }
+        if context.tripCamerasOnly {
+            guard case .camera = kind else { return false }
+        }
         switch kind {
         case .directions: return directions
         // Lane prompts are part of directions: spoken whenever the route has lane data.

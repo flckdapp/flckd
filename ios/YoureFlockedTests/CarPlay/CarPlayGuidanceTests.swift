@@ -342,10 +342,16 @@ final class CarPlayGuidanceTests: XCTestCase {
         #endif
     }
 
-    func testVoiceButtonMirrorsThePhonesMute() {
-        XCTAssertEqual(CarPlayVoiceButton.symbolName(muted: false, voiceEnabled: true), "speaker.wave.2.fill")
-        XCTAssertEqual(CarPlayVoiceButton.symbolName(muted: true, voiceEnabled: true), "speaker.slash.fill")
-        XCTAssertEqual(CarPlayVoiceButton.symbolName(muted: false, voiceEnabled: false), "speaker.slash.fill")
+    func testVoiceButtonShowsThePhonesThreeStates() {
+        XCTAssertEqual(CarPlayVoiceButton.symbolName(mode: .all, voiceEnabled: true), "speaker.wave.2.fill")
+        XCTAssertEqual(CarPlayVoiceButton.symbolName(mode: .camerasOnly, voiceEnabled: true), "speaker.badge.exclamationmark.fill")
+        XCTAssertEqual(CarPlayVoiceButton.symbolName(mode: .muted, voiceEnabled: true), "speaker.slash.fill")
+        for mode in [TripVoiceMode.all, .camerasOnly, .muted] {
+            XCTAssertEqual(CarPlayVoiceButton.symbolName(mode: mode, voiceEnabled: false), "speaker.slash.fill")
+            XCTAssertEqual(CarPlayVoiceButton.symbolName(mode: mode, voiceEnabled: true), mode.symbolName(voiceEnabled: true),
+                           "the car and the phone draw the same symbol")
+            XCTAssertNotNil(UIImage(systemName: mode.symbolName(voiceEnabled: true)))
+        }
         XCTAssertFalse(CarPlayVoiceButton.isEnabled(voiceEnabled: false))
     }
 

@@ -44,10 +44,10 @@ final class CarPlayGuidanceSession {
     var onVoiceChange: (() -> Void)?
 
     private(set) var isNavigating = false
-    private(set) var voiceState = VoiceState(muted: false, enabled: true)
+    private(set) var voiceState = VoiceState(mode: .all, enabled: true)
 
     struct VoiceState: Equatable {
-        var muted: Bool
+        var mode: TripVoiceMode
         var enabled: Bool
     }
 
@@ -95,7 +95,7 @@ final class CarPlayGuidanceSession {
         var route: Route?
         var state: NavigationState?
         var destination: NavigationSessionController.Destination?
-        var muted: Bool
+        var voiceMode: TripVoiceMode
     }
 
     init(
@@ -120,7 +120,7 @@ final class CarPlayGuidanceSession {
         defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshVoice(muted: self?.session.isMuted ?? false) }
+            MainActor.assumeIsolated { self?.refreshVoice(mode: self?.session.voiceMode ?? .all) }
         }
         refresh()
     }
@@ -153,7 +153,7 @@ final class CarPlayGuidanceSession {
     }
 
     func toggleVoice() {
-        session.toggleMute()
+        session.cycleVoiceMode()
     }
 
     // MARK: - Observation
@@ -187,7 +187,7 @@ final class CarPlayGuidanceSession {
             route: route,
             state: state,
             destination: session.destination,
-            muted: session.isMuted
+            voiceMode: session.voiceMode
         )
     }
 
@@ -200,7 +200,7 @@ final class CarPlayGuidanceSession {
     }
 
     private func apply(_ inputs: Inputs) {
-        refreshVoice(muted: inputs.muted)
+        refreshVoice(mode: inputs.voiceMode)
         for command in CarPlayGuidanceMachine.commands(guidance: inputs.guidance, car: car) {
             switch command {
             case .begin:
@@ -229,8 +229,8 @@ final class CarPlayGuidanceSession {
         }
     }
 
-    private func refreshVoice(muted: Bool) {
-        let state = VoiceState(muted: muted, enabled: voiceEnabled())
+    private func refreshVoice(mode: TripVoiceMode) {
+        let state = VoiceState(mode: mode, enabled: voiceEnabled())
         guard state != voiceState else { return }
         voiceState = state
         onVoiceChange?()

@@ -689,10 +689,12 @@ key still controls directions only; camera alerts and rerouting are independent.
 Camera alerts default to while navigating. Also when not navigating enables
 them outside a trip, and four per-type switches default on. The old
 `spokenCameraAlertMode` migrates once into the camera and outside-navigation
-switches without overriding a saved new preference. The driving screen's mute
-is in-memory and per-trip, silences directions and cameras alike, and never
-changes a persisted preference. With master Voice off, its button shows silence
-and is disabled rather than suggesting it can override Settings.
+switches without overriding a saved new preference. The driving screen's voice
+button is in-memory and per-trip and never changes a persisted preference. It
+cycles CoMaps' three states: all prompts, camera warnings only (directions,
+lanes, lights and rerouting go silent; cameras still follow their Settings
+switches), and muted. With master Voice off, it shows silence and is disabled
+rather than suggesting it can override Settings.
 
 `VoiceSettings` is the pure permission policy shared by the controller, proximity
 engine and player. Producers pass lane/signal permissions into the pure guidance
@@ -1106,11 +1108,10 @@ The patterns are other apps', named where they come from:
   and dark by night, following the car's `contentStyle` (Mapbox's defaults).
 
 During guidance the bar is the voice button (leading) and End (trailing).
-The voice button is the phone's mute, the same per-trip state, so both
-screens agree; with the master Voice switch off it shows silence and is
-disabled, as on the phone. CoMaps cycles a third state, camera warnings
-only; that would need a new trip state and a third state on the phone's
-button, so the car has the phone's two. The map buttons are Apple Maps'
+The voice button is the phone's, the same per-trip state, so both screens
+agree: all prompts, camera warnings only, muted, as CoMaps cycles them; with
+the master Voice switch off it shows silence and is disabled, as on the
+phone. The map buttons are Apple Maps'
 guidance set: zoom in, zoom out, the detailed/overview toggle and pan;
 recenter (Resume) replaces the toggle once the map has moved, and returns
 to the detailed view. Detailed is the heading-up 3D follow camera whatever
@@ -1149,7 +1150,7 @@ as metre offsets from where it started, so behaviour can be checked from
 car-screen captures without touching the car. Four more names do the same
 for guidance: `carPlayStartDrive` plans to a synthetic point 2 km from the
 current fix (trying four bearings) and starts guidance, `carPlayGuidanceScript`
-presses the voice button twice, the overview and back, two arrows and
+presses the voice button through its three states, the overview and back, two arrows and
 Resume, `carPlayEndGuidance` presses End, and `carPlaySimulateScript` opens
 the Simulate list and presses its switch. Debug builds also have the phone
 route card's "Simulate drive" box on the car: a leading "Simulate" bar

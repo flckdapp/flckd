@@ -101,20 +101,14 @@ enum CarPlayNavigationBar {
     }
 }
 
-/// The guidance voice button, the phone's mute: the same per-trip state
-/// (`NavigationSessionController.isMuted`), so pressing either screen's
-/// button changes both. With the master Voice switch off it shows silence
+/// The guidance voice button, the phone's: the same per-trip state
+/// (`NavigationSessionController.voiceMode`), so pressing either screen's
+/// button changes both. It cycles CoMaps' three states: all prompts, camera
+/// warnings only, muted. With the master Voice switch off it shows silence
 /// and is disabled, as the phone's is.
-///
-/// CoMaps' button cycles three states (all prompts, speed-camera warnings
-/// only, muted). That third state has no equivalent here: the phone's mute
-/// is a two-state, per-trip switch over all speech, and "cameras only" would
-/// need a new trip state in `VoicePlaybackContext` and a third state on the
-/// phone's button for the two screens to agree, which changes the phone.
-/// So the car mirrors the phone's two states.
 enum CarPlayVoiceButton {
-    static func symbolName(muted: Bool, voiceEnabled: Bool) -> String {
-        muted || !voiceEnabled ? "speaker.slash.fill" : "speaker.wave.2.fill"
+    static func symbolName(mode: TripVoiceMode, voiceEnabled: Bool) -> String {
+        mode.symbolName(voiceEnabled: voiceEnabled)
     }
 
     static func isEnabled(voiceEnabled: Bool) -> Bool { voiceEnabled }

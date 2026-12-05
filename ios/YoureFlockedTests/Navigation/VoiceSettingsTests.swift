@@ -147,6 +147,35 @@ final class VoiceSettingsTests: XCTestCase {
         XCTAssertTrue(queue.pending.isEmpty)
     }
 
+    func testVoiceButtonCyclesAllThenCamerasOnlyThenMuted() {
+        XCTAssertEqual(TripVoiceMode.all.next, .camerasOnly)
+        XCTAssertEqual(TripVoiceMode.camerasOnly.next, .muted)
+        XCTAssertEqual(TripVoiceMode.muted.next, .all)
+        XCTAssertEqual(VoicePlaybackContext(navigating: true, voiceMode: .all), VoicePlaybackContext(navigating: true))
+        XCTAssertEqual(VoicePlaybackContext(navigating: true, voiceMode: .muted),
+                       VoicePlaybackContext(navigating: true, tripMuted: true))
+        XCTAssertEqual(VoicePlaybackContext(navigating: true, voiceMode: .camerasOnly),
+                       VoicePlaybackContext(navigating: true, tripCamerasOnly: true))
+    }
+
+    func testCamerasOnlySpeaksCameraWarningsAndNothingElse() {
+        let context = VoicePlaybackContext(navigating: true, voiceMode: .camerasOnly)
+        let settings = VoiceSettings()
+        for kind: VoicePromptKind in [.directions, .lane, .trafficLight, .rerouting] {
+            XCTAssertFalse(settings.allows(kind, context: context), "\(kind)")
+        }
+        for type in CameraVoiceType.allCases {
+            XCTAssertTrue(settings.allows(.camera(type), context: context))
+        }
+        // Settings still decide which cameras speak, and master still wins.
+        XCTAssertFalse(VoiceSettings(cameras: false).allows(.camera(.flock), context: context))
+        XCTAssertFalse(VoiceSettings(master: false).allows(.camera(.flock), context: context))
+        let camera = VoiceUtterance(clips: ["cam.flock.ahead"], voice: .male, priority: .camera, kind: .camera(.flock), createdAt: 0)
+        let turn = VoiceUtterance(clips: ["500ft.turn_right"], voice: .male, createdAt: 0)
+        XCTAssertTrue(settings.allows(camera, context: context))
+        XCTAssertFalse(settings.allows(turn, context: context))
+    }
+
     func testTripMuteDoesNotWritePersistentPreferences() throws {
         try withDefaults { defaults in
             VoiceSettings.migrate(defaults)

@@ -262,8 +262,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     private func barButton(_ kind: CarPlayNavigationBar.Button) -> CPBarButton {
         if kind == .voice {
-            let voice = guidance?.voiceState ?? .init(muted: false, enabled: true)
-            let image = UIImage(systemName: CarPlayVoiceButton.symbolName(muted: voice.muted, voiceEnabled: voice.enabled),
+            let voice = guidance?.voiceState ?? .init(mode: .all, enabled: true)
+            let image = UIImage(systemName: CarPlayVoiceButton.symbolName(mode: voice.mode, voiceEnabled: voice.enabled),
                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))
             if let image {
                 let button = CPBarButton(image: image.withRenderingMode(.alwaysTemplate)) { [weak self] _ in self?.pressed(kind) }
@@ -474,12 +474,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     /// The guidance controls, for captures six seconds apart: the voice
-    /// button twice, the overview and back, two arrows (the map stops
-    /// following and Resume appears), then Resume.
+    /// button through its three states, the overview and back, two arrows
+    /// (the map stops following and Resume appears), then Resume.
     private func runGuidanceScript() {
         runScript([
-            ("voiceMute", { $0.pressed(CarPlayNavigationBar.Button.voice) }),
-            ("voiceUnmute", { $0.pressed(CarPlayNavigationBar.Button.voice) }),
+            ("voiceCamerasOnly", { $0.pressed(CarPlayNavigationBar.Button.voice) }),
+            ("voiceMuted", { $0.pressed(CarPlayNavigationBar.Button.voice) }),
+            ("voiceAll", { $0.pressed(CarPlayNavigationBar.Button.voice) }),
             ("overview", { $0.pressed(CarPlayMapButton.framing) }),
             ("detailed", { $0.pressed(CarPlayMapButton.framing) }),
             ("arrows", { delegate in
@@ -504,7 +505,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     /// What the script log needs about guidance: no text, no place.
     private func guidanceSummary() -> String {
         let session = AppServices.shared.navigationController
-        return "navigating=\(isNavigating) active=\(session.isActive) muted=\(session.isMuted) simulate=\(session.simulateDrive) "
+        return "navigating=\(isNavigating) active=\(session.isActive) voice=\(session.voiceMode) simulate=\(session.simulateDrive) "
             + "framing=\(framing == .overview ? "overview" : "detailed") panning=\(isPanning)"
     }
 

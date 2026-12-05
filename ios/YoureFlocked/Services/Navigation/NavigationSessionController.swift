@@ -88,8 +88,10 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     private(set) var startError: Error?
     private(set) var tripSummary: TripSummary?
 
-    /// Per-trip only. Persistent master and per-prompt preferences are separate.
-    private(set) var isMuted = false
+    /// The voice button's state. Per-trip only; persistent master and
+    /// per-prompt preferences are separate.
+    private(set) var voiceMode = TripVoiceMode.all
+    var isMuted: Bool { voiceMode == .muted }
 
     #if DEBUG
     /// Replays the route through `SimulatedLocationProvider` instead of taking
@@ -192,7 +194,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
             )
             core.delegate = self
             self.core = core
-            isMuted = false
+            voiceMode = .all
             mirrorState(of: core)
 
             try core.startNavigation(route: route)
@@ -260,7 +262,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         locationAdapter.stopUpdating()
         LocalValhallaEngine.shared.keepAliveInBackground = false
         isActive = false
-        isMuted = false
+        voiceMode = .all
         isStarting = false
         VoicePromptPlayer.shared.updateContext(voiceContext)
         isRerouting = false
@@ -276,9 +278,11 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
 
     // MARK: - Voice
 
-    func toggleMute() {
+    /// The voice button: all prompts, then camera warnings only, then
+    /// silence, then all again.
+    func cycleVoiceMode() {
         guard isActive else { return }
-        isMuted.toggle()
+        voiceMode = voiceMode.next
         VoicePromptPlayer.shared.updateContext(voiceContext)
     }
 
@@ -288,7 +292,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     }
 
     private var voiceContext: VoicePlaybackContext {
-        VoicePlaybackContext(navigating: isActive || isStarting, tripMuted: isMuted)
+        VoicePlaybackContext(navigating: isActive || isStarting, voiceMode: voiceMode)
     }
 
     // MARK: - State Mirroring
