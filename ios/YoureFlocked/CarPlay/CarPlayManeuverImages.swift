@@ -22,14 +22,47 @@ enum CarPlayManeuverImages {
     /// `CPDashboardButton.h`: the image is at most 30 x 30 points.
     static let dashboardButtonSize = CGSize(width: 30, height: 30)
 
-    /// A Dashboard shortcut button's glyph, light and dark like the
-    /// maneuver arrows.
-    static func dashboardSymbol(_ name: String, scale: CGFloat) -> UIImage? {
-        adaptive(size: dashboardButtonSize, scale: scale) { color, bounds in
-            let configuration = UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)
+    /// The app's teal (`NavigationPalette.accent`), a little darker on a
+    /// light card so it holds its contrast there.
+    static let accentDark = UIColor(red: 0.0, green: 0.7, blue: 0.65, alpha: 1)
+    static let accentLight = UIColor(red: 0.0, green: 0.55, blue: 0.51, alpha: 1)
+
+    /// The phone map's camera marker colours (`CameraMarkerView`).
+    static func markerColor(_ type: SurveillanceType) -> UIColor {
+        switch type {
+        case .alpr: return .systemRed
+        case .camera: return .systemOrange
+        case .speedCamera: return .systemYellow
+        case .gunshotDetector: return .systemPurple
+        default: return .systemGray
+        }
+    }
+
+    /// A Dashboard shortcut button's image in the app's look: the glyph in
+    /// the app's teal and, when a camera is in range, the phone map's camera
+    /// marker (a white ring around the kind's colour) at its lower trailing
+    /// corner. Light and dark variants, which CarPlay picks for the card.
+    static func dashboardButton(_ name: String, marker: SurveillanceType?, scale: CGFloat) -> UIImage? {
+        adaptiveStyled(size: dashboardButtonSize, scale: scale) { style, bounds in
+            let cardTraits = Self.traits(style, scale: scale)
+            let configuration = UIImage.SymbolConfiguration(pointSize: 21, weight: .semibold)
+            let accent = style == .dark ? accentDark : accentLight
             guard let glyph = UIImage(systemName: name, withConfiguration: configuration)?
-                .withTintColor(color, renderingMode: .alwaysOriginal) else { return false }
+                .withTintColor(accent, renderingMode: .alwaysOriginal) else { return false }
             glyph.draw(in: fit(glyph.size, in: bounds.insetBy(dx: 2, dy: 2)))
+            if let marker {
+                let ring = CGRect(x: bounds.maxX - 13, y: bounds.maxY - 13, width: 13, height: 13)
+                let outline = UIBezierPath(ovalIn: ring)
+                UIColor.white.setFill()
+                outline.fill()
+                if style != .dark {
+                    UIColor.black.withAlphaComponent(0.25).setStroke()
+                    outline.lineWidth = 0.75
+                    outline.stroke()
+                }
+                markerColor(marker).resolvedColor(with: cardTraits).setFill()
+                UIBezierPath(ovalIn: ring.insetBy(dx: 2, dy: 2)).fill()
+            }
             return true
         }
     }
@@ -88,21 +121,31 @@ enum CarPlayManeuverImages {
     /// One image holding a black drawing for light backgrounds and a white
     /// one for dark backgrounds.
     private static func adaptive(size: CGSize, scale: CGFloat, draw: (UIColor, CGRect) -> Bool) -> UIImage? {
-        guard let light = render(size: size, scale: scale, color: .black, draw: draw),
-              let dark = render(size: size, scale: scale, color: .white, draw: draw) else { return nil }
+        adaptiveStyled(size: size, scale: scale) { style, bounds in
+            draw(style == .dark ? .white : .black, bounds)
+        }
+    }
+
+    /// One image holding a drawing for light backgrounds and one for dark,
+    /// each drawn knowing which it is.
+    private static func adaptiveStyled(size: CGSize, scale: CGFloat,
+                                       draw: (UIUserInterfaceStyle, CGRect) -> Bool) -> UIImage? {
+        guard let light = render(size: size, scale: scale, style: .light, draw: draw),
+              let dark = render(size: size, scale: scale, style: .dark, draw: draw) else { return nil }
         let asset = UIImageAsset()
         asset.register(light, with: traits(.light, scale: scale))
         asset.register(dark, with: traits(.dark, scale: scale))
         return asset.image(with: traits(.light, scale: scale))
     }
 
-    private static func render(size: CGSize, scale: CGFloat, color: UIColor, draw: (UIColor, CGRect) -> Bool) -> UIImage? {
+    private static func render(size: CGSize, scale: CGFloat, style: UIUserInterfaceStyle,
+                               draw: (UIUserInterfaceStyle, CGRect) -> Bool) -> UIImage? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale > 0 ? scale : 2
         format.opaque = false
         var drew = false
         let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            drew = draw(color, CGRect(origin: .zero, size: size))
+            drew = draw(style, CGRect(origin: .zero, size: size))
         }
         return drew ? image.withRenderingMode(.alwaysOriginal) : nil
     }

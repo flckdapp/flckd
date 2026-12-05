@@ -30,12 +30,7 @@ enum CarPlayDashboardShortcut: Equatable {
         }
     }
 
-    var subtitleVariants: [String] {
-        switch self {
-        case .destinations: return ["Search or nearby places", "Search"]
-        case .recent(let recent): return recent.subtitle.isEmpty ? ["Recent"] : [recent.subtitle, "Recent"]
-        }
-    }
+    // Subtitles carry live status: `CarPlayDashboardCard.subtitleVariants`.
 
     /// The symbols the destination list uses for the same rows.
     var symbolName: String {

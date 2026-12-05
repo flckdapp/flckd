@@ -30,8 +30,7 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
     private var mapViewController: CarPlayDashboardMapViewController?
     private weak var dashboardScene: CPTemplateApplicationDashboardScene?
     private weak var dashboardController: CPDashboardController?
-    private var shortcuts: [CarPlayDashboardShortcut] = []
-    private var observationGeneration = 0
+    private var cardFeed: CarPlayDashboardCardFeed?
 
     // MARK: - Scene
 
@@ -51,9 +50,10 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         mapViewController = map
         dashboardScene = templateApplicationDashboardScene
         self.dashboardController = dashboardController
-        shortcuts = []
         AppServices.shared.tripPlanner.reloadRecents()
-        followRecents()
+        let feed = Self.makeCardFeed(services: AppServices.shared)
+        cardFeed = feed
+        feed.start { [weak self] card in self?.show(card) }
     }
 
     func templateApplicationDashboardScene(
@@ -64,14 +64,14 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         #if DEBUG
         CarPlayLaunchLog.event("carplay.dashboard.didDisconnect")
         #endif
-        observationGeneration += 1
+        cardFeed?.stop()
+        cardFeed = nil
         dashboardController.shortcutButtons = []
         mapViewController?.stop()
         mapViewController = nil
         window.rootViewController = nil
         self.dashboardController = nil
         dashboardScene = nil
-        shortcuts = []
         AppServices.shared.sceneActivityChanged(.carPlayDashboard, active: false)
     }
 
@@ -98,33 +98,37 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
 
     // MARK: - Shortcut Buttons
 
-    /// Rebuilds the buttons whenever the most recent destination changes,
-    /// read inside observation like `CarPlayMapFeed` reads the session.
-    private func followRecents() {
-        guard dashboardController != nil else { return }
-        observationGeneration += 1
-        let current = observationGeneration
-        let planner = AppServices.shared.tripPlanner
-        let wanted = withObservationTracking {
-            CarPlayDashboardShortcut.available(recents: planner.recents)
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.observationGeneration == current else { return }
-                self.followRecents()
-            }
+    /// The card from the shared services: recents, tracking, the latest fix
+    /// and the proximity engine's cameras in range (`CarPlayDashboardCard`).
+    private static func makeCardFeed(services: AppServices) -> CarPlayDashboardCardFeed {
+        let planner = services.tripPlanner
+        let locationManager = services.locationManager
+        let cameraStore = services.cameraStore
+        return CarPlayDashboardCardFeed {
+            CarPlayDashboardCard.make(recents: planner.recents, isTracking: locationManager.isTracking,
+                                      location: locationManager.currentLocation,
+                                      nearby: cameraStore.nearbyCameras.map(\.camera), units: .selected())
         }
-        guard wanted != shortcuts else { return }
-        shortcuts = wanted
+    }
+
+    /// Replaces the buttons with `card`'s. `CarPlayDashboardCardFeed` calls
+    /// this only when the card has changed, and not often.
+    private func show(_ card: CarPlayDashboardCard) {
         let scale = dashboardScene?.dashboardWindow.screen.scale ?? 2
-        dashboardController?.shortcutButtons = wanted.compactMap { button(for: $0, scale: scale) }
+        dashboardController?.shortcutButtons = card.shortcuts.compactMap { button(for: $0, card: card, scale: scale) }
+        #if DEBUG
+        CarPlayLaunchLog.event("carplay.dashboard.card", "buttons=\(card.shortcuts.count) cameras=\(card.cameras.logName)")
+        #endif
     }
 
     /// `CPDashboardButton.h`: a button with no image or an empty title isn't
     /// shown.
-    private func button(for shortcut: CarPlayDashboardShortcut, scale: CGFloat) -> CPDashboardButton? {
-        guard let image = CarPlayManeuverImages.dashboardSymbol(shortcut.symbolName, scale: scale),
+    private func button(for shortcut: CarPlayDashboardShortcut, card: CarPlayDashboardCard,
+                        scale: CGFloat) -> CPDashboardButton? {
+        let marker = shortcut == .destinations ? card.cameras.markerType : nil
+        guard let image = CarPlayManeuverImages.dashboardButton(shortcut.symbolName, marker: marker, scale: scale),
               shortcut.titleVariants.contains(where: { !$0.isEmpty }) else { return nil }
-        return CPDashboardButton(titleVariants: shortcut.titleVariants, subtitleVariants: shortcut.subtitleVariants,
+        return CPDashboardButton(titleVariants: shortcut.titleVariants, subtitleVariants: card.subtitleVariants(for: shortcut),
                                  image: image) { @Sendable [weak self] _ in
             // `CPDashboardButton` has no actor annotation; CarPlay names no
             // thread for the handler.
@@ -158,6 +162,17 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
 }
 
 #if DEBUG
+private extension CarPlayCameraStatus {
+    /// For the launch log: the status and count only, never a place.
+    var logName: String {
+        switch self {
+        case .unknown: return "unknown"
+        case .paused: return "paused"
+        case .nearby(let count, _): return "\(count)"
+        }
+    }
+}
+
 private extension CarPlayDashboardShortcut {
     /// For the launch log: the kind only, never a destination.
     var logName: String {

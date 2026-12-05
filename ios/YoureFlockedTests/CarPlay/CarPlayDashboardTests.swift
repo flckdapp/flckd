@@ -23,23 +23,28 @@ final class CarPlayDashboardTests: XCTestCase {
         XCTAssertEqual(CarPlayDashboardShortcut.available(recents: [first, second]), [.destinations, .recent(first)])
     }
 
-    func testEveryButtonHasATitleASubtitleAndASystemSymbol() {
+    func testEveryButtonHasATitleASubtitleAndAnImage() {
+        let card = CarPlayDashboardCard(shortcuts: [], cameras: .nearby(count: 2, nearest: .alpr), recentDistance: nil)
         let shortcuts: [CarPlayDashboardShortcut] = [.destinations, .recent(recent("Place")), .recent(recent("Place", subtitle: "Town"))]
         for shortcut in shortcuts {
             XCTAssertFalse(shortcut.titleVariants.isEmpty)
             XCTAssertTrue(shortcut.titleVariants.allSatisfy { !$0.isEmpty })
-            XCTAssertFalse(shortcut.subtitleVariants.isEmpty)
+            XCTAssertFalse(card.subtitleVariants(for: shortcut).isEmpty)
             XCTAssertNotNil(UIImage(systemName: shortcut.symbolName), shortcut.symbolName)
-            XCTAssertNotNil(CarPlayManeuverImages.dashboardSymbol(shortcut.symbolName, scale: 2))
+            XCTAssertNotNil(CarPlayManeuverImages.dashboardButton(shortcut.symbolName, marker: nil, scale: 2))
+            XCTAssertNotNil(CarPlayManeuverImages.dashboardButton(shortcut.symbolName, marker: .alpr, scale: 2))
         }
         XCTAssertEqual(CarPlayDashboardShortcut.recent(recent("Place")).titleVariants, ["Place"])
-        XCTAssertEqual(CarPlayDashboardShortcut.recent(recent("Place", subtitle: "Town")).subtitleVariants, ["Town", "Recent"])
     }
 
-    func testTheButtonImageFitsTheDashboardLimit() throws {
-        let image = try XCTUnwrap(CarPlayManeuverImages.dashboardSymbol("magnifyingglass", scale: 3))
+    func testTheButtonImageFitsTheDashboardLimitAndHasLightAndDark() throws {
+        let image = try XCTUnwrap(CarPlayManeuverImages.dashboardButton("magnifyingglass", marker: .camera, scale: 3))
         XCTAssertLessThanOrEqual(image.size.width, 30)
         XCTAssertLessThanOrEqual(image.size.height, 30)
+        let asset = try XCTUnwrap(image.imageAsset)
+        let light = asset.image(with: UITraitCollection(userInterfaceStyle: .light))
+        let dark = asset.image(with: UITraitCollection(userInterfaceStyle: .dark))
+        XCTAssertFalse(light.pngData() == dark.pngData(), "the teal is darker on a light card")
     }
 
     // MARK: - Hand-off

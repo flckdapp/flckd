@@ -1478,8 +1478,41 @@ automatically displays maneuver information"); the app draws only the map.
 While no guidance runs, `CPDashboardController.shortcutButtons` holds two
 buttons (`CarPlayDashboardShortcut`): Destination, which opens the
 destination list, and the most recent destination, which plans to it and
-shows the trip preview. They follow `TripPlanner.recents` through
-observation. CarPlay hides them during navigation by itself.
+shows the trip preview. CarPlay hides them during navigation by itself.
+
+The card is the one thing on the Dashboard the app owns while idle (Live
+Activity buttons are turned off in CarPlay), so its subtitles carry status
+(`CarPlayDashboardCard`). Destination's subtitle is the camera status, and
+its count is the Live Activity's own: `CameraStore.nearbyCameras`, the list
+the proximity engine builds on each detection pass from the cameras within
+the alert radius (200 m by default), in the alert mode, after the
+camera-type filter, and hands the Live Activity as its camera count. The
+words are the Live Activity's too: "3 cameras nearby", "No cameras in
+range" (shorter variants follow for narrow cars), "Camera alerts paused"
+with tracking off, and the old "Search or nearby places" before the first
+fix. So the card reads "No cameras in range" for most of a drive, as the
+Live Activity does, even with cameras drawn on the map ahead; "in range"
+is the alert range. The recent destination's subtitle is its
+straight-line distance ("2.1 mi away", in the chosen units), then its
+address; nothing is planned to fill it. The card follows recents,
+tracking, the fix and the in-range list through observation
+(`CarPlayDashboardCardFeed`), but replaces `shortcutButtons`, which swaps
+the whole card, only when what it shows changes, and then no more than
+every 2 seconds for a camera or button change and every 30 seconds for a
+distance alone (`CarPlayDashboardRefresh`). Distances are rounded to a
+tenth below ten miles or kilometres and to whole ones above, so they
+change seldom. It stops on disconnect.
+
+`CPDashboardButton` lets the app set only the title and subtitle variants
+(CarPlay picks the longest that fits) and one image of at most 30 x 30
+points, not animated. The card's background, the fonts, the text colour
+and the layout are CarPlay's. The images are drawn in the app's look
+(`CarPlayManeuverImages.dashboardButton`): the glyph in the app's teal,
+darker on a light card, and, while a camera is in range, the phone map's
+camera marker (a white ring around the kind's colour) on the Destination
+button. They are light and dark variants of one image asset; CarPlay chose
+the variant for the card in the captures (the Dashboard scene reports no
+content style of its own).
 
 A button can't show a template: the Dashboard scene has no interface
 controller. Apple documents no call for this; Organic Maps and OsmAnd open a
