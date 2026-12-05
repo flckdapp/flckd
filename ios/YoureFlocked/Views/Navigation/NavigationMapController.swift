@@ -274,6 +274,21 @@ import UIKit
          map.annotations.filter { $0 is CameraClusterAnnotation }.count)
     }
 
+    /// Which way each drawn camera's first wedge points on screen, in
+    /// degrees clockwise from up, by camera ID: its compass direction turned
+    /// by its marker view. Leaves out cameras with no direction or no view
+    /// yet. For tests.
+    var cameraWedgeScreenAngles: [Int64: Double] {
+        var angles: [Int64: Double] = [:]
+        for annotation in map.annotations {
+            guard let camera = cameraModels[ObjectIdentifier(annotation)], let direction = camera.direction,
+                  let view = map.view(for: annotation) else { continue }
+            let turned = atan2(Double(view.transform.b), Double(view.transform.a)) * 180 / .pi
+            angles[camera.id] = ((direction + turned).truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+        }
+        return angles
+    }
+
     /// The MapKit view's frame in this controller's view.
     var mapViewFrame: CGRect { map.frame }
 
@@ -515,6 +530,9 @@ import UIKit
 
     /// The camera the map is showing right now.
     var shownCamera: MKMapCamera { map.camera }
+
+    /// The region the map is showing right now.
+    var shownRegion: MKCoordinateRegion { map.region }
 
     /// Where `coordinate` is drawn, in the MapKit view's own coordinates.
     func pointOnMap(of coordinate: CLLocationCoordinate2D) -> CGPoint {
@@ -779,7 +797,7 @@ import UIKit
             if !lastMapHeading.isFinite || abs(map.camera.heading - lastMapHeading) > 0.2 {
                 lastMapHeading = map.camera.heading
                 for host in cameraHosts.values where host.view.window != nil {
-                    host.view.superview?.transform = CGAffineTransform(rotationAngle: -map.camera.heading * .pi / 180)
+                    if let marker = host.view.superview { Self.orient(marker, heading: map.camera.heading) }
                 }
             }
         }
@@ -863,11 +881,22 @@ import UIKit
             cameraHosts[ObjectIdentifier(annotation)] = host
             host.view.backgroundColor = .clear; host.view.frame = CGRect(x: 0, y: 0, width: 88, height: 88)
             view.frame = host.view.frame; view.addSubview(host.view)
+            // Turned now: the display link turns markers only when the
+            // heading changes, so on a steady heading a new marker would
+            // otherwise be drawn as if the map were north-up.
+            Self.orient(view, heading: mapView.camera.heading)
             return view
         }
         let view = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: "destination")
         view.markerTintColor = UIColor(NavigationPalette.accent)
         return view
+    }
+
+    /// Turns a camera marker against the map's `heading`. Its wedges are
+    /// drawn at compass bearings, so this makes them point the right way on
+    /// a turned map.
+    private static func orient(_ marker: UIView, heading: Double) {
+        marker.transform = CGAffineTransform(rotationAngle: -heading * .pi / 180)
     }
 
     func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
