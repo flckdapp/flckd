@@ -277,6 +277,14 @@ import UIKit
     /// The MapKit view's frame in this controller's view.
     var mapViewFrame: CGRect { map.frame }
 
+    /// The level the route line and its casing are drawn at.
+    static let routeOverlayLevel = MKOverlayLevel.aboveLabels
+
+    /// How many route polylines (line and casing) are on the map at each level.
+    var routeOverlayCounts: (aboveLabels: Int, aboveRoads: Int) {
+        (map.overlays(in: .aboveLabels).count, map.overlays(in: .aboveRoads).count)
+    }
+
     /// True while the display link exists and isn't paused: the view is in a
     /// window whose scene isn't in the background.
     var isDisplayLinkRunning: Bool { link.map { !$0.isPaused } ?? false }
@@ -604,8 +612,12 @@ import UIKit
             if geometry.count > 1 {
                 let casing = MKPolyline(coordinates: geometry, count: geometry.count)
                 casing.title = "route-casing"
-                map.addOverlay(casing)
-                map.addOverlay(MKPolyline(coordinates: geometry, count: geometry.count))
+                // Above labels: at MapKit's default level, road names, shields
+                // and one-way arrows are drawn over the line, and a cross
+                // street's name usually sits just past the corner, so the turn
+                // looked unpainted. Annotations still draw above both levels.
+                map.addOverlay(casing, level: Self.routeOverlayLevel)
+                map.addOverlay(MKPolyline(coordinates: geometry, count: geometry.count), level: Self.routeOverlayLevel)
             }
             // A new route in the overview (CarPlay's trip preview switching
             // route choices) is framed now, not at the next fix.

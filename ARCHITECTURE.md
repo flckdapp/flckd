@@ -842,6 +842,16 @@ Decisions:
   `CPWindow` names it through `templateApplicationScene`; its `windowScene` is
   unavailable), not with the app, since CarPlay's scene stays in the
   foreground while the phone is locked.
+- **The route line is drawn above MapKit's labels.** At the default overlay
+  level MapKit draws road names, shields and one-way arrows over the line. A
+  cross street's name usually sits just past the corner, so a turn showed the
+  line reaching the intersection and reappearing farther along the new street.
+  The line and its casing are added at `.aboveLabels`; camera markers, the
+  destination pin and the puck still draw above them. This covers the label
+  of the street being driven, which the banner already shows. MapKit has no
+  public way to hide buildings, and when the map is tilted they are still
+  drawn over the line at either level, so a tall building on the near corner
+  can still hide part of a turn.
 - **The driving zoom opens gradually with speed.** Distance stays at 450 m
   through 20 mph, then follows `450 + 1250 * ((mph - 20) / 50)^2`, capped at
   1700 m at 70 mph. This gives about 563 m at 35 mph and 763 m at 45 mph while
