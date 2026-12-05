@@ -69,6 +69,10 @@ final class CarPlayTripFlow {
     private let previewRoute: CarPlayPreviewRoute
     private let location: @MainActor () -> CLLocation?
     private var destinations: CarPlayDestinations?
+    private var spinner: CarPlayRoutingSpinner?
+    /// False until the first state is applied, so connecting to a car while
+    /// the phone plans shows the spinner but plays no chime.
+    private var applied = false
 
     /// Called after the phase changes, so the scene can update its bar, map
     /// buttons and framing.
@@ -116,6 +120,8 @@ final class CarPlayTripFlow {
         destinations = CarPlayDestinations(planner: planner, interfaceController: interfaceController) { [weak self] request in
             self?.plan(request)
         }
+        let planner = self.planner
+        spinner = CarPlayRoutingSpinner(interfaceController: interfaceController) { planner.reset() }
         refresh()
     }
 
@@ -126,6 +132,8 @@ final class CarPlayTripFlow {
         choicesGeneration += 1
         destinations?.stop()
         destinations = nil
+        spinner = nil
+        applied = false
         if shownTrip != nil { mapTemplate.hideTripPreviews() }
         shownTrip = nil
         alert = nil
@@ -167,8 +175,16 @@ final class CarPlayTripFlow {
     /// `Task.immediate` applies the planner's busy state in this turn, so
     /// the map shows Routing… as the list goes.
     private func plan(_ request: @escaping @MainActor () async -> TripPlanner.PlanOutcome) {
-        interfaceController?.popToRootTemplate(animated: true) { @Sendable _, _ in }
+        // The spinner goes over the bare map, so it waits for the pop.
+        interfaceController?.popToRootTemplate(animated: true) { @Sendable [weak self] _, _ in
+            CarPlayMain.run { self?.showSpinnerIfPlanning() }
+        }
         Task.immediate { _ = await request() }
+    }
+
+    private func showSpinnerIfPlanning() {
+        guard running, phase == .planning else { return }
+        spinner?.show(destination: planner.destination?.name, status: CarPlayTripText.routingStatus(planner.status))
     }
 
     // MARK: - Observation
@@ -182,6 +198,7 @@ final class CarPlayTripFlow {
         var isActive: Bool
         var startError: Error?
         var startCount: Int
+        var status: TripPlanner.Status?
     }
 
     private func refresh() {
@@ -191,7 +208,7 @@ final class CarPlayTripFlow {
         let inputs = withObservationTracking {
             Inputs(isPlanning: planner.isPlanning, hasPlan: planner.plan != nil, startAttempted: planner.startAttempted,
                    error: planner.error, isStarting: session.isStarting, isActive: session.isActive,
-                   startError: session.startError, startCount: session.startCount)
+                   startError: session.startError, startCount: session.startCount, status: planner.status)
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.observationGeneration == current else { return }
@@ -234,17 +251,27 @@ final class CarPlayTripFlow {
                 dismissAlert()
             }
         }
+        let first = !applied
+        applied = true
+        if next == .planning { spinner?.update(status: CarPlayTripText.routingStatus(inputs.status)) }
         guard next != phase else { return }
         let previous = phase
         phase = next
-        transition(from: previous, to: next)
+        transition(from: previous, to: next, first: first)
         onChange?()
     }
 
-    private func transition(from previous: CarPlayTripPhase, to next: CarPlayTripPhase) {
+    private func transition(from previous: CarPlayTripPhase, to next: CarPlayTripPhase, first: Bool) {
         if previous == .previewing {
             choicesGeneration += 1
             hidePreviews()
+        }
+        if previous == .planning { spinner?.hide() }
+        if next == .planning {
+            // Planning started while the car shows it, whichever screen
+            // asked: chime, and put the spinner over the map.
+            if !first { RoutingCue.shared.planningStarted() }
+            showSpinnerIfPlanning()
         }
         switch next {
         case .previewing:
@@ -448,8 +475,7 @@ final class CarPlayTripFlow {
                 CarPlayMain.run {
                     guard let self else { return }
                     let planner = self.planner
-                    self.interfaceController?.popToRootTemplate(animated: true) { @Sendable _, _ in }
-                    Task.immediate { _ = await planner.setAvoidanceLevel(level) }
+                    self.plan { await planner.setAvoidanceLevel(level) ?? .superseded }
                 }
             }
             return item

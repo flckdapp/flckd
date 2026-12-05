@@ -1304,7 +1304,14 @@ pure `CarPlayTripPhase` decides the state; the bar for each is:
   three of Apple's five.
 - Picking a place pops to the map and plans; the bar is Cancel (which
   resets the planner) and a disabled Routing… status, as OsmAnd shows
-  route calculation.
+  route calculation. The routing chime plays and a "Finding a route"
+  screen covers the map (`CarPlayRoutingSpinner`): a list template with no
+  items, so CarPlay draws its spinner (`showsSpinnerWhileEmpty`, iOS 18.4),
+  the destination as its title, what the planner is doing underneath, and
+  Cancel. In the iOS 27.2 headers no other template or panel offers a
+  spinner, and navigation alerts belong to `CarPlayNavigationAlerts`. It is
+  pushed only over the bare map, popped when planning ends, and Back leaves
+  it without cancelling.
 - Previewing: `showTripPreviews` with one trip of up to three
   `CPRouteChoice`s from `TripPlanner.routeChoices`, Go, More Routes and
   Overview. Each fact appears once (`CPTrip.h` lays a choice out as a

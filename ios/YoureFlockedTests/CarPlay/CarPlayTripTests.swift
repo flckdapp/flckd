@@ -247,4 +247,19 @@ final class CarPlayTripTests: XCTestCase {
                                               isActive: controller.isActive, hasError: controller.startError != nil), .pending,
                        "the next Go doesn't inherit it")
     }
+
+    // MARK: - Finding a route
+
+    func testTheRoutingSpinnerSaysWhatThePlannerIsDoing() {
+        XCTAssertEqual(CarPlayTripText.findingRouteTitles.first, "Finding a route")
+        XCTAssertEqual(CarPlayTripText.routingStatus(.waitingForLocation), "Waiting for your location")
+        XCTAssertEqual(CarPlayTripText.routingStatus(.fetchingCameras), "Loading cameras")
+        XCTAssertEqual(CarPlayTripText.routingStatus(nil), CarPlayTripText.routingStatus(.calculating))
+        let statuses: [TripPlanner.Status] = [.locating, .waitingForLocation, .fetchingCameras, .calculating, .recheckingCameras]
+        XCTAssertEqual(Set(statuses.map(CarPlayTripText.routingStatus)).count, statuses.count)
+        for status in statuses {
+            let text = CarPlayTripText.routingStatus(status)
+            XCTAssertFalse(text.contains("phone") || text.contains("Settings"), text)
+        }
+    }
 }

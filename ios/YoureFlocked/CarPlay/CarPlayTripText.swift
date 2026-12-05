@@ -158,6 +158,22 @@ enum CarPlayTripText {
         return variants.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
+    // MARK: - Finding a route
+
+    /// The routing spinner's title variants.
+    static let findingRouteTitles = ["Finding a route", "Routing"]
+
+    /// The line under the spinner: what the planner is doing.
+    static func routingStatus(_ status: TripPlanner.Status?) -> String {
+        switch status {
+        case .locating: return "Looking up the place"
+        case .waitingForLocation: return "Waiting for your location"
+        case .fetchingCameras: return "Loading cameras"
+        case .calculating, nil: return "Planning around cameras"
+        case .recheckingCameras: return "Checking cameras on the detour"
+        }
+    }
+
     // MARK: - Avoidance levels
 
     /// The detail line under each level in the car's list.
