@@ -17,15 +17,18 @@ Please open an issue.
 - There is no account, no sign-up, and no user identifier.
 - There is no analytics, no telemetry, no crash reporting, and no
   advertising.
-- Routing happens on your device. Your start point and destination are never
-  sent anywhere. There is no routing server.
+- Routing happens on your device. There is no routing server, so no server
+  is ever handed your start point and destination to plan between.
 - Turn-by-turn directions happen on your device too. Easton and Harper are
   generated live by the bundled Phonon model; Eric and Jessica are bundled
   recordings. A live voice that is not ready is skipped, never replaced by
   a recording. No speech download or
   network synthesis occurs. A reroute runs the same on-device planner.
-- No location history is written to disk, and no position ever leaves the
-  device. Speed and red-light cameras come from one national file that is
+- No location history is written to disk. Apart from Apple's map tiles for
+  the area on screen, your position leaves the device in one case only: a
+  place search. Searching asks Apple for places around you, so it sends an
+  area centred on where you are (see the table below). Nothing else sends a
+  position. Speed and red-light cameras come from one national file that is
   downloaded with your routing region and is the same for everyone. Other
   camera data, and speed cameras before you have a region, is requested by
   whole-degree grid cell (about 111 km by 85 km), so the most a camera-data
@@ -37,8 +40,8 @@ Please open an issue.
 
 The app is not fully offline. It still asks DeFlock for ALPR data,
 OpenStreetMap's servers for camera data when it has no other source, and
-Apple for map imagery. Camera requests name a fixed tile or grid cell, never
-a position. The table below says exactly what.
+Apple for map imagery and place search. Camera requests name a fixed tile or
+grid cell, never a position. The table below says exactly what.
 
 ---
 
@@ -233,7 +236,7 @@ enforces that.
 |---|---|---|
 | **DeFlock CDN**<br>`cdn.deflock.me` | The public camera index, then the 20-degree ALPR data tile or tiles that intersect the grid cell being loaded. A tile name reveals a coarse area, not an exact position. | While the app is open: when a cell is loaded and its tile is missing or out of date |
 | **OpenStreetMap Overpass**<br>`overpass.deflock.org`, then `overpass-api.de` if that fails | A fallback only. One whole-degree grid cell, as four integers: for speed cameras until you have downloaded a routing region, and for every camera type while the DeFlock CDN is unavailable. The cell is fixed to the global degree grid, not to you: every phone in the same cell sends the same bytes. The query is sent in the request body, not the URL. | Only in those two cases, the first time you are in a cell, view one on the map (the phone's, or the car's, which loads the cells within the fetch radius of the car), or plan a route through one; then not again for that cell for a day. Never if you have a region and DeFlock is up |
-| **Apple (MapKit)** | Map tiles for the area you're viewing. In the route search field, the text you type plus the map region. For a nearby search (Gas, Food, Coffee, Parking, EV Charging), the category's name, as if typed, plus a square from 4 to 30 km across centred on where you are. | While the map, the route search or the navigation screen is open, and when you search or pick a nearby category, on the phone or on the CarPlay screen |
+| **Apple (MapKit)** | Map tiles for the area you're viewing. When you type a search, on the phone or on the CarPlay screen, the text you type plus, once the app has a location fix, a 50 km square centred on where you are; when you pick a result, which result you picked. For a nearby search (Gas, Food, Coffee, Parking, EV Charging), the category's name, as if typed, plus a square from 4 to 30 km across centred on where you are. | While the map, the route search or the navigation screen is open, and when you search or pick a nearby category, on the phone or on the CarPlay screen |
 | **Tile server**<br>default `tiles.flckd.app` (a Cloudflare R2 bucket), configurable | The catalog, which region pack you're downloading, and the national speed-camera file, which is the same for everyone. Nothing about your position. | When you open Offline Routing in Settings, and while a region download is running. Once you have downloaded a region, also once a day when the app opens, to check for updates; with "Update Automatically" on (the default), newer regions download on Wi-Fi and a newer speed-camera file on any network. |
 | **ALPRWatch**<br>`alprwatch.org` | Nothing about you. A static file download. | Only if you switch on "Show Suspected Locations", which is off by default |
 
@@ -277,9 +280,9 @@ Nobody learns where you're driving, because the route is computed on your
 phone. Speed and red-light cameras come from a file you downloaded with
 your region; everyone gets the same file, so it says nothing about you.
 DeFlock receives requests for the 20-degree tiles that hold ALPR data for
-the area being loaded. Apple sees which part of the world you're looking at,
-what you type into the search field, and, when you look for a kind of place
-nearby, that kind of place and where you are.
+the area being loaded. Apple sees which part of the world you're looking at
+and, when you search, on the phone or the car, what you search for (typed,
+or a kind of place nearby) and where you are.
 
 Overpass is the fallback. Before you have downloaded a region, or while
 DeFlock is down, the app asks it for camera data one whole-degree grid cell
