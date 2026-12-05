@@ -92,6 +92,7 @@ import UIKit
     private var timestamp: Date?
     private var cameras: [SurveillanceCamera] = []
     private var cameraAnnotations: [MKPointAnnotation] = []
+    private var cameraAnnotationsByID: [Int64: MKPointAnnotation] = [:]
     private var cameraModels: [ObjectIdentifier: SurveillanceCamera] = [:]
     private var geometry: [CLLocationCoordinate2D] = []
     private var destination: MKPointAnnotation?
@@ -537,18 +538,7 @@ import UIKit
     func update(_ snapshot: NavigationSnapshot) {
         refreshPause()
         if cameras != snapshot.cameras {
-            map.removeAnnotations(cameraAnnotations)
-            cameras = snapshot.cameras
-            cameraModels.removeAll()
-            cameraHosts.removeAll()
-            annotationCenter = nil
-            cameraAnnotations = cameras.map { camera in
-                let annotation = MKPointAnnotation()
-                annotation.coordinate = camera.coordinate
-                annotation.title = camera.displayName
-                cameraModels[ObjectIdentifier(annotation)] = camera
-                return annotation
-            }
+            replaceCameras(with: snapshot.cameras)
         }
         if let here = snapshot.userLocation?.coordinates.clLocationCoordinate2D,
            annotationCenter.map({ NavigationMotion.distance($0, here) >= 1000 }) ?? true {
@@ -593,6 +583,33 @@ import UIKit
                        at: CACurrentMediaTime(), route: renderRoute.isEmpty ? geometry : renderRoute, onRoute: snapshot.isOnRoute)
         ready = true
         refreshOverview()
+    }
+
+    /// Keeps the annotation (and its marker view) of every camera that is
+    /// in both sets unchanged, and only removes and adds the difference. The
+    /// car's idle map is fed the camera store's whole set, which changes
+    /// with every fetch; rebuilding every annotation and marker view each
+    /// time is the kind of annotation churn that once starved the main
+    /// actor. The next reconcile shows the new ones that are near.
+    private func replaceCameras(with next: [SurveillanceCamera]) {
+        cameras = next
+        let change = NavigationCameraDiff.diff(shown: cameraAnnotationsByID.compactMapValues { cameraModels[ObjectIdentifier($0)] },
+                                               next: next)
+        let removed = change.removed.compactMap { cameraAnnotationsByID.removeValue(forKey: $0) }
+        for annotation in removed {
+            cameraModels[ObjectIdentifier(annotation)] = nil
+            cameraHosts[ObjectIdentifier(annotation)] = nil
+        }
+        map.removeAnnotations(removed)
+        for camera in change.added {
+            let annotation = MKPointAnnotation()
+            annotation.coordinate = camera.coordinate
+            annotation.title = camera.displayName
+            cameraModels[ObjectIdentifier(annotation)] = camera
+            cameraAnnotationsByID[camera.id] = annotation
+        }
+        cameraAnnotations = Array(cameraAnnotationsByID.values)
+        annotationCenter = nil
     }
 
     private func sameGeometry(_ a: [CLLocationCoordinate2D], _ b: [CLLocationCoordinate2D]) -> Bool {
@@ -801,4 +818,24 @@ private final class NavigationPuckView: UIView {
     }
 
     required init?(coder: NSCoder) { nil }
+}
+
+/// Which camera annotations a new camera set needs removed and added,
+/// keyed by camera ID. A camera whose data changed counts as both.
+enum NavigationCameraDiff {
+    static func diff(shown: [Int64: SurveillanceCamera], next: [SurveillanceCamera])
+        -> (removed: Set<Int64>, added: [SurveillanceCamera]) {
+        var wanted: [Int64: SurveillanceCamera] = [:]
+        var order: [Int64] = []
+        for camera in next where wanted[camera.id] == nil {
+            wanted[camera.id] = camera
+            order.append(camera.id)
+        }
+        let removed = Set(shown.compactMap { id, camera in wanted[id] == camera ? nil : id })
+        let added = order.compactMap { id -> SurveillanceCamera? in
+            guard let camera = wanted[id], shown[id] != camera else { return nil }
+            return camera
+        }
+        return (removed, added)
+    }
 }

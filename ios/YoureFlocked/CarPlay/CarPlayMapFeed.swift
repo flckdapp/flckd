@@ -16,13 +16,16 @@ import Observation
 ///
 /// While guidance runs, the snapshot is `NavigationSnapshot(session:…)` with
 /// the route planner's cameras, as on the phone. Otherwise it is the idle
-/// snapshot: the latest fix from the location manager and nothing else.
+/// snapshot: the latest fix from the location manager and the nearby
+/// cameras the phone's map shows (`CarPlayIdleCameras`).
 @MainActor
 final class CarPlayMapFeed {
 
     private let session: NavigationSessionController
     private let location: @MainActor () -> CLLocation?
     private let cameras: @MainActor () -> [SurveillanceCamera]
+    private let idleCameras: @MainActor (CLLocation?) -> [SurveillanceCamera]
+    private let stopIdleCameras: @MainActor () -> Void
     private let voiceEnabled: @MainActor () -> Bool
     private let rerouteNoticeSeconds: Double
 
@@ -41,32 +44,43 @@ final class CarPlayMapFeed {
     ///   - cameras: read inside observation, so reading an observable
     ///     property here (the route planner's cameras) rebuilds on change.
     ///   - voiceEnabled: the master Voice setting.
+    ///   - idleCameras: the cameras for the idle snapshot near a fix, also
+    ///     read inside observation.
+    ///   - stopIdleCameras: called by `stop()`.
     ///   - rerouteNoticeSeconds: how long a reroute result counts as shown.
     init(
         session: NavigationSessionController,
         location: @escaping @MainActor () -> CLLocation?,
         cameras: @escaping @MainActor () -> [SurveillanceCamera],
         voiceEnabled: @escaping @MainActor () -> Bool,
+        idleCameras: @escaping @MainActor (CLLocation?) -> [SurveillanceCamera] = { _ in [] },
+        stopIdleCameras: @escaping @MainActor () -> Void = {},
         rerouteNoticeSeconds: Double = NavigationView.rerouteToastSeconds
     ) {
         self.session = session
         self.location = location
         self.cameras = cameras
+        self.idleCameras = idleCameras
+        self.stopIdleCameras = stopIdleCameras
         self.voiceEnabled = voiceEnabled
         self.rerouteNoticeSeconds = rerouteNoticeSeconds
     }
 
     /// The feed the CarPlay scene uses, over the app's shared services. The
-    /// cameras are the ones the phone draws: the route planner's, after the
-    /// user's camera-type filter.
+    /// cameras are the ones the phone draws: during guidance the route
+    /// planner's, otherwise the camera store's, both after the user's
+    /// camera-type filter.
     convenience init(services: AppServices) {
         let planner = services.tripPlanner
         let locationManager = services.locationManager
+        let idle = CarPlayIdleCameras(cameraStore: services.cameraStore)
         self.init(
             session: services.navigationController,
             location: { locationManager.currentLocation },
             cameras: { planner.routeCameras.filter(CameraTypeFilter.fromDefaults().allows) },
-            voiceEnabled: { VoiceSettings.fromDefaults().master }
+            voiceEnabled: { VoiceSettings.fromDefaults().master },
+            idleCameras: { idle.cameras(near: $0) },
+            stopIdleCameras: { idle.stop() }
         )
     }
 
@@ -85,6 +99,7 @@ final class CarPlayMapFeed {
         generation += 1
         rerouteTimer?.cancel()
         rerouteTimer = nil
+        stopIdleCameras()
     }
 
     private func refresh() {
@@ -105,7 +120,8 @@ final class CarPlayMapFeed {
     private func makeSnapshot() -> NavigationSnapshot {
         guard session.isActive else {
             noteReroute(nil)
-            return .idle(location: location())
+            let fix = location()
+            return .idle(location: fix, cameras: idleCameras(fix))
         }
         noteReroute(session.lastReroute?.date)
         return NavigationSnapshot(

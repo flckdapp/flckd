@@ -902,8 +902,8 @@ Decisions:
 The app is a CarPlay navigation app (entitlement
 `com.apple.developer.carplay-maps`, set in `project.yml`). So far the car
 shows the driving map: the same route, puck, cameras and following camera as
-the phone while guidance runs, and the car's position on the map when it
-doesn't. While guidance runs the car also has the turn card, lanes, trip
+the phone while guidance runs, and the car's position and the nearby cameras
+when it doesn't. While guidance runs the car also has the turn card, lanes, trip
 estimates, the voice button and End. Guidance is started on the phone for
 now; destination entry on the car is still to come.
 
@@ -976,8 +976,21 @@ is fed no more often than SwiftUI feeds the phone's. While guidance runs the
 snapshot is `NavigationSnapshot(session:…)` with the route planner's cameras
 after the user's camera filter, the master Voice setting and a six-second
 reroute notice, as on the phone. Otherwise it is
-`NavigationSnapshot.idle(location:)`: the location manager's latest fix,
-off route, with no route, destination or cameras. The map draws a puck
+`NavigationSnapshot.idle(location:cameras:)`: the location manager's latest
+fix, off route, with no route or destination, and the cameras the phone's
+map shows (`CarPlayIdleCameras`): the camera store's, through the same
+camera-type filter, with the same markers. The map controller shows those
+within 5 km of the car, reconciled each kilometre, as it does during
+guidance. The idle snapshot is rebuilt on every fix, so the filtered set is
+cached and handed back as the same array until the store or the filter
+changes, and the controller diffs camera annotations by camera ID instead
+of rebuilding them all when the set changes: the store's whole set changes
+with every fetch, and rebuilding every marker view is the annotation churn
+that once starved the main actor. Proximity detection loads only the
+whole-degree cell the car is in, so the idle map also asks the store, every
+kilometre, for the cells within the fetch radius, as the phone's map does
+for its visible region; the store fetches only cells it hasn't loaded. The
+map draws a puck
 without a route already; it now removes the destination pin when a snapshot
 has none, since the car keeps one map across trips, and hides the puck until
 the first fix.

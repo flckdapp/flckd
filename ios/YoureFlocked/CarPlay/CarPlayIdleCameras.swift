@@ -1,0 +1,93 @@
+import CoreLocation
+
+/// The cameras the car's map shows while no guidance runs: the phone map's
+/// cameras, from the same camera store and through the same camera-type
+/// filter, drawn with the same markers by `NavigationMapController`.
+///
+/// The phone's map culls to its visible region; the car's map controller
+/// already shows only the cameras within 5 km of the car, reconciled each
+/// kilometre, so this hands over the whole filtered set.
+///
+/// It runs on every fix, so it does no per-fix work over the camera set. The
+/// store's array is compared with the last one first, which is a buffer
+/// identity check while the store hasn't changed; only a fetch (or a filter
+/// change) refilters. Handing back the same array lets the map controller's
+/// own comparison take the same shortcut.
+///
+/// It also keeps the area around the car loaded as it moves, as the phone's
+/// map does for its visible region: every kilometre it asks the store for
+/// the cells within the store's fetch radius. The store fetches whole-degree
+/// grid cells it hasn't loaded and does nothing for the rest; nothing in a
+/// request is derived from the position (PRIVACY.md). Proximity detection
+/// asks only for the cell the car is in, so without this the map would show
+/// nothing across a cell boundary 1 km away until the car crossed it.
+@MainActor
+final class CarPlayIdleCameras {
+
+    /// How far the car moves between coverage requests.
+    static let coverageStep: CLLocationDistance = 1000
+
+    private let source: @MainActor () -> [SurveillanceCamera]
+    private let filter: @MainActor () -> CameraTypeFilter
+    private let cover: (@MainActor (CLLocationCoordinate2D) async -> Void)?
+
+    private var lastSource: [SurveillanceCamera] = []
+    private var lastFilter: CameraTypeFilter?
+    private var selection: [SurveillanceCamera] = []
+    private var coverageAnchor: CLLocationCoordinate2D?
+    private var covering: Task<Void, Never>?
+
+    /// - Parameters:
+    ///   - source: every camera loaded. Read inside the map feed's
+    ///     observation, so a fetch rebuilds the car's snapshot.
+    ///   - filter: the user's camera-type filter.
+    ///   - cover: loads the cells around a coordinate; nil to load nothing.
+    init(
+        source: @escaping @MainActor () -> [SurveillanceCamera],
+        filter: @escaping @MainActor () -> CameraTypeFilter = { CameraTypeFilter.fromDefaults() },
+        cover: (@MainActor (CLLocationCoordinate2D) async -> Void)? = nil
+    ) {
+        self.source = source
+        self.filter = filter
+        self.cover = cover
+    }
+
+    /// Over the app's camera store.
+    convenience init(cameraStore: CameraStore) {
+        self.init(source: { cameraStore.cameras }, cover: { coordinate in
+            await cameraStore.fetchCameras(covering: BoundingBox.around(center: coordinate, radiusKm: cameraStore.fetchRadiusKm))
+        })
+    }
+
+    func cameras(near location: CLLocation?) -> [SurveillanceCamera] {
+        let all = source()
+        let currentFilter = filter()
+        if currentFilter != lastFilter || all != lastSource {
+            lastSource = all
+            lastFilter = currentFilter
+            selection = all.filter(currentFilter.allows)
+        }
+        if let location { coverIfNeeded(location.coordinate) }
+        return selection
+    }
+
+    /// Stops asking for coverage.
+    func stop() {
+        covering?.cancel()
+        covering = nil
+    }
+
+    static func needsCoverage(from anchor: CLLocationCoordinate2D?, to here: CLLocationCoordinate2D) -> Bool {
+        guard let anchor else { return true }
+        return NavigationMotion.distance(anchor, here) >= coverageStep
+    }
+
+    private func coverIfNeeded(_ here: CLLocationCoordinate2D) {
+        guard let cover, covering == nil, Self.needsCoverage(from: coverageAnchor, to: here) else { return }
+        coverageAnchor = here
+        covering = Task { @MainActor [weak self] in
+            await cover(here)
+            self?.covering = nil
+        }
+    }
+}
