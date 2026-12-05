@@ -127,10 +127,16 @@ final class VoicePromptPlayer: NSObject, @preconcurrency AVSpeechSynthesizerDele
         playNext()
     }
 
+    /// Drops waiting prompts of `priority` and stops the current one. The
+    /// routing chime stays: an accepted reroute cancels the guidance that
+    /// was waiting for the old route, and must not cut the chime that
+    /// announced the reroute.
     func cancel(_ priority: VoiceUtterance.Priority) {
-        for utterance in prompts.pending where utterance.priority == priority { recordSkip(utterance, reason: "cancelled") }
-        prompts.remove(priority)
-        if active?.priority == priority { stopCurrent(); releaseSession(); playNext() }
+        for utterance in prompts.pending where utterance.priority == priority && utterance.kind != .routingCue {
+            recordSkip(utterance, reason: "cancelled")
+        }
+        prompts.remove(priority, keeping: .routingCue)
+        if active?.priority == priority, active?.kind != .routingCue { stopCurrent(); releaseSession(); playNext() }
     }
 
     func stopAll() { drainLive("stopped"); prompts.clear(); stopCurrent(); releaseSession() }
@@ -194,7 +200,8 @@ final class VoicePromptPlayer: NSObject, @preconcurrency AVSpeechSynthesizerDele
             }
             guard !Task.isCancelled, generation == token, active != nil,
                   VoiceSettings.fromDefaults().allows(resolved, context: context), cameraEligibility.allows(resolved),
-                  resolved.priority != .camera || now - resolved.createdAt <= VoicePromptQueue.cameraLifetime else {
+                  resolved.priority != .camera || now - resolved.createdAt <= VoicePromptQueue.cameraLifetime,
+                  resolved.kind != .routingCue || now - resolved.createdAt <= VoicePromptQueue.cueLifetime else {
                 if generation == token { recordSkip(resolved, reason: "expiredOrDisallowed"); finished(token: token) }
                 return
             }

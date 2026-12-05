@@ -460,8 +460,11 @@ The flow, start to finish:
    from the current position and heading, at the avoidance level the trip
    started with, against the cameras `CameraStore` holds for the corridor
    plus the ones the preview was planned against, then re-issues the winner
-   as OSRM. The screen shows "Rerouting…", then "New route avoids N of M
-   cameras"; the lock screen shows the spinner too.
+   as OSRM. The routing chime plays (below), the screen shows
+   "Rerouting…", then "New route avoids N of M cameras" with "Found a new
+   route that avoids cameras." spoken; the lock screen shows the spinner
+   too, and CarPlay the paused trip card (`pauseTrip(for: .rerouting)`,
+   whose text the system provides).
 5. On `.complete` the controller builds the trip summary, shows the arrival
     card, lets the final arrival utterance finish, and tears the session down: Live Activity turn cleared, location
    manager back to its idle distance filter and auto-pause, engine
@@ -736,6 +739,30 @@ cycles CoMaps' three states: all prompts, camera warnings only (directions,
 lanes, lights and rerouting go silent; cameras still follow their Settings
 switches), and muted. With master Voice off, it shows silence and is disabled
 rather than suggesting it can override Settings.
+
+**Routing chime.** `RoutingCue` plays a short two-note chime when a route
+starts being worked out: when planning starts while CarPlay is connected
+(whichever screen asked: a destination, a recent, a Dashboard shortcut, an
+avoidance change, a retry), and when guidance starts to reroute, on either
+screen. It is a tone because no recorded clip says "Finding a route" (the
+recordings are generated at development time) and the app keeps one voice
+per trip: the live voices could speak it, but the recorded ones would fall
+back to the system voice. The tone is synthesised in code (`RoutingCueSound`),
+so there is no file or licence, and it plays through `VoicePromptPlayer`,
+the voice prompt audio session with ducking, routed to the car. It follows
+the master switch and the trip mute, and during a trip the Rerouting
+switch; "camera warnings only" doesn't silence it, since it isn't speech and
+says the route is changing. Phone-only planning has no chime: the spinner
+is in front of the driver who just tapped. It replaces the spoken
+"Rerouting." at reroute start rather than stacking with it. That prompt was
+easy to miss: in camera-only mode it was silent, it was spoken only on the
+first of Ferrostar's retries, and an accepted reroute cancelled pending and
+playing guidance, so a quick on-device reroute (or a live voice still
+rendering) cut it, leaving only the result. The chime is never cancelled by
+an accepted reroute, is dropped if it waits over three seconds, and plays
+once per reroute however often Ferrostar retries, again only after a route
+is found or half a minute passes (`RoutingCueGate`); planning chimes each
+time, but not twice within two seconds.
 
 `VoiceSettings` is the pure permission policy shared by the controller, proximity
 engine and player. Producers pass lane/signal permissions into the pure guidance

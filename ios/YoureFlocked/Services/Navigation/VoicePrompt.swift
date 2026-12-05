@@ -40,6 +40,9 @@ enum SpeechVariant: String, Codable, Sendable {
 
 struct VoicePromptQueue {
     static let cameraLifetime: TimeInterval = 5
+    /// A routing chime still waiting after this long is dropped: it marks a
+    /// moment, and a late one would mark the wrong one.
+    static let cueLifetime: TimeInterval = 3
     private(set) var pending: [VoiceUtterance] = []
 
     mutating func enqueue(_ utterance: VoiceUtterance) {
@@ -56,8 +59,8 @@ struct VoicePromptQueue {
         return pending.remove(at: index)
     }
 
-    mutating func remove(_ priority: VoiceUtterance.Priority) {
-        pending.removeAll { $0.priority == priority }
+    mutating func remove(_ priority: VoiceUtterance.Priority, keeping kept: VoicePromptKind? = nil) {
+        pending.removeAll { $0.priority == priority && $0.kind != kept }
     }
 
     mutating func clear() { pending.removeAll() }

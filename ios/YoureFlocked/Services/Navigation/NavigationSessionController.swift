@@ -140,6 +140,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         guard !isActive, !isStarting else { return }
         isStarting = true
         startCount += 1
+        RoutingCue.shared.reset()
         VoicePromptPlayer.shared.updateContext(voiceContext)
         startError = nil
         tripSummary = nil
@@ -534,7 +535,11 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     private func setRerouting(_ rerouting: Bool) {
         guard isRerouting != rerouting else { return }
         isRerouting = rerouting
-        if rerouting { speak(["rerouting"], kind: .rerouting) }
+        // The routing chime, as when planning starts on the car, once per
+        // reroute however often Ferrostar retries (`RoutingCueGate`). It
+        // replaces the spoken "Rerouting." rather than stacking with it;
+        // "Found a new route…" still follows when the route arrives.
+        if rerouting { RoutingCue.shared.rerouteStarted() }
         let liveActivityManager = liveActivityManager
         Task { await liveActivityManager.setNavigationRerouting(rerouting) }
     }
@@ -594,6 +599,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
             speechRouteID = UUID()
             planNames(route: route, from: 0)
             rerouteCount += 1
+            RoutingCue.shared.routeFound()
             speak(["new_route"], kind: .rerouting)
             loadSignals(for: route)
         } catch {

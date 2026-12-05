@@ -2,6 +2,8 @@ import Foundation
 
 enum VoicePromptKind: Equatable, Sendable {
     case directions, lane, trafficLight, rerouting, camera(CameraVoiceType), preview
+    /// The routing chime (`RoutingCue`): a tone, not speech.
+    case routingCue
 }
 
 struct VoicePlaybackContext: Equatable, Sendable {
@@ -57,6 +59,11 @@ struct VoiceSettings: Equatable, Sendable {
     func allows(_ kind: VoicePromptKind, context: VoicePlaybackContext) -> Bool {
         if kind == .preview { return !context.navigating }
         guard master, !context.tripMuted else { return false }
+        // The routing chime follows the master switch and the trip mute, and
+        // during a trip the rerouting switch, but not "camera warnings
+        // only": that mode silences speech the driver chose not to hear,
+        // and a 0.4 s tone saying the route is changing isn't speech.
+        if kind == .routingCue { return !context.navigating || rerouting }
         if context.tripCamerasOnly {
             guard case .camera = kind else { return false }
         }
@@ -68,6 +75,7 @@ struct VoiceSettings: Equatable, Sendable {
         case .rerouting: return rerouting
         case .camera(let type): return cameras && cameraTypes.contains(type) && (context.navigating || outsideNavigation)
         case .preview: return false
+        case .routingCue: return !context.navigating || rerouting
         }
     }
 
