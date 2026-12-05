@@ -171,6 +171,57 @@ final class CameraWarningTimelineTests: XCTestCase {
         withExtendedLifetime(rig) {}
     }
 
+    // MARK: - A camera already warned about
+
+    /// A camera just passed is behind the car and still the nearest. The next
+    /// camera on the road must be warned about when it enters the radius, not
+    /// when it becomes nearer than the one behind (at the midpoint, 150 m).
+    func testACameraBehindDoesNotHoldBackTheNextOneAhead() async throws {
+        let passed = Self.camera(1, east: 0, north: 10)
+        let next = Self.camera(2, east: 300, north: 10)
+        let rig = makeRig(store: loadedStore([passed, next]))
+        var flippedBack = false
+        var sawNext = false
+        let timeline = try await drive(rig, from: -400, to: 400, watching: next) { _ in
+            if rig.engine.activeAlert?.cameraID == next.osmID { sawNext = true }
+            if sawNext, rig.engine.activeAlert?.cameraID == passed.osmID { flippedBack = true }
+        }
+        assertOnTime(timeline.detected, "detection")
+        assertOnTime(timeline.carAlert, "car warning")
+        XCTAssertFalse(flippedBack, "the warning must not go back to the camera already passed")
+        withExtendedLifetime(rig) {}
+    }
+
+    /// A side-street camera beside the road is warned about first. A camera
+    /// on the road ahead must still get its own warning at the radius.
+    func testACameraBesideTheRoadDoesNotHoldBackTheNextOneAhead() async throws {
+        let beside = Self.camera(1, east: 100, north: 120)
+        let ahead = Self.camera(2, east: 300)
+        let rig = makeRig(store: loadedStore([beside, ahead]))
+        let timeline = try await drive(rig, from: -400, to: 300, watching: ahead)
+        assertOnTime(timeline.detected, "detection")
+        assertOnTime(timeline.carAlert, "car warning")
+        withExtendedLifetime(rig) {}
+    }
+
+    /// With nothing new ahead, the warning stays on the camera it is on while
+    /// that camera is in range, and a parked car near two cameras keeps one.
+    func testWithNothingNewAheadTheWarningStaysPut() async throws {
+        let first = Self.camera(1, east: 0, north: 50)
+        let second = Self.camera(2, east: 40, north: -60)
+        let rig = makeRig(store: loadedStore([first, second]))
+        var seen: [Int64] = []
+        for _ in 0..<5 {
+            let parked = CLLocation(coordinate: Self.point(-10), altitude: 0, horizontalAccuracy: 5,
+                                    verticalAccuracy: -1, course: -1, speed: 0, timestamp: Date())
+            rig.manager.ingest(parked)
+            try await settle(rig.store)
+            if let id = rig.engine.activeAlert?.cameraID, seen.last != id { seen.append(id) }
+        }
+        XCTAssertEqual(seen, [1])
+        withExtendedLifetime(rig) {}
+    }
+
     // MARK: - A camera in a cell not loaded yet
 
     /// Serves one ALPR 100 m east of the 0° meridian, in cell (0, 0), from the

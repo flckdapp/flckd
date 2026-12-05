@@ -347,6 +347,15 @@ loaded about 5 km before its edge. Asking only for the car's own cell left a
 camera just past an edge unknown until the car had crossed it: one 100 m in
 was first warned about at 70 m.
 
+The warning is about one camera at a time. A moving car is warned about the
+nearest camera inside the radius that it hasn't been warned about in the
+last minute and that isn't behind it; failing that, the warning stays on its
+camera while that camera is in range, and otherwise moves to the nearest.
+It used to be simply the nearest, so a camera just passed, or one on a side
+street, held back the warning for the next camera on the road until that
+one was nearer: with cameras 300 m apart, about 150 m away instead of at the
+200 m radius. Half the cameras in a dense area have another within 200 m.
+
 ### Routing runs on the device
 
 `MKDirections` can't route around arbitrary places, so Apple's routing can't

@@ -331,7 +331,7 @@ final class ProximityAlertEngine {
             return (camera: camera, distance: distance)
         }.sorted { $0.distance < $1.distance }
 
-        if let closest = nearby.first {
+        if let closest = alertTarget(in: nearby, location: location, heading: userHeading) {
             // Camera within enter radius: show or update the banner.
             let absoluteBearing = closest.camera.bearing(from: location.coordinate)
             let relBearing: Double? = userHeading.map {
@@ -443,6 +443,39 @@ final class ProximityAlertEngine {
                 )
             }
         }
+    }
+
+    /// Which camera inside the radius the warning is about.
+    ///
+    /// It used to be simply the nearest. A camera just passed, or one on a
+    /// side street beside the road, stays the nearest for a while, so the
+    /// next camera ahead was warned about only once it got nearer than that
+    /// one: with cameras 300 m apart, at 150 m instead of at the radius. Half
+    /// the cameras in a dense area have another within 200 m.
+    ///
+    /// So a moving car is warned about the nearest camera it hasn't been
+    /// warned about in the last minute, unless that camera is behind it.
+    /// Otherwise the warning stays on its camera while that camera is inside
+    /// the radius, rather than going back to one already passed, and falls
+    /// to the nearest when it isn't.
+    private func alertTarget(
+        in nearby: [(camera: SurveillanceCamera, distance: CLLocationDistance)],
+        location: CLLocation,
+        heading: Double?
+    ) -> (camera: SurveillanceCamera, distance: CLLocationDistance)? {
+        if let heading, location.speed >= stationarySpeedThreshold,
+           let fresh = nearby.first(where: { candidate in
+               guard !isCameraOnCooldown(candidate.camera.osmID) else { return false }
+               let bearing = candidate.camera.bearing(from: location.coordinate) - heading
+               return RelativeDirection.from(relativeBearing: bearing) != .behind
+           }) {
+            return fresh
+        }
+        if let current = activeAlert?.cameraID,
+           let held = nearby.first(where: { $0.camera.osmID == current }) {
+            return held
+        }
+        return nearby.first
     }
 
     // MARK: - Keeping Cameras Current
