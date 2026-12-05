@@ -28,6 +28,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var isPanning = false
     private var isDragging = false
     private var guidance: CarPlayGuidanceSession?
+    private var cameraAlerts: CarPlayCameraAlerts?
     /// Detailed or overview, while guidance runs.
     private var framing = NavigationMapFraming.detailed
     #if DEBUG
@@ -93,6 +94,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // After the root template, so guidance already running on the phone
         // starts its car session on a template that is on screen.
         guidance.start()
+        let cameraAlerts = CarPlayCameraAlerts(services: AppServices.shared, mapTemplate: template)
+        self.cameraAlerts = cameraAlerts
+        cameraAlerts.start()
         #if DEBUG
         installButtonScriptTrigger()
         #endif
@@ -113,6 +117,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         guidance?.onVoiceChange = nil
         guidance?.stop()
         guidance = nil
+        cameraAlerts?.stop()
+        cameraAlerts = nil
         #if DEBUG
         simulateMenu?.stop()
         simulateMenu = nil
@@ -201,6 +207,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         CarPlayGuidanceSession.showsNotification(for: maneuver)
     }
 
+    /// With another app on the car's screen, every navigation alert shows as
+    /// a banner: the arrival, and camera warnings (`CarPlayCameraAlerts`).
     func mapTemplate(_ mapTemplate: CPMapTemplate, shouldShowNotificationFor navigationAlert: CPNavigationAlert) -> Bool {
         true
     }
@@ -212,6 +220,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     func mapTemplate(_ mapTemplate: CPMapTemplate, didDismiss navigationAlert: CPNavigationAlert,
                      dismissalContext: CPNavigationAlert.DismissalContext) {
         guidance?.alertDismissed(navigationAlert)
+        cameraAlerts?.alertDismissed(navigationAlert)
     }
 
     // MARK: - Map Buttons

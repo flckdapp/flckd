@@ -179,12 +179,15 @@ The activity is requested without a push token, so the app updates it
 itself rather than through Apple's push service, and it ends with the trip.
 
 **CarPlay.** When the phone is connected to CarPlay, the car's screen shows
-the driving map and, during guidance, the turn card. To draw them the app
-hands iOS's CarPlay framework, on the phone, the trip (your starting point
-and the destination with its name), each turn's instruction text, arrow,
-road names and exit number, lane arrows, and the distance and time to the
-next turn and to the destination. CarPlay displays them on the car's
-screen. If the car can show directions in its instrument cluster or
+the driving map with the nearby cameras, camera warnings and, during
+guidance, the turn card. To draw them the app hands iOS's CarPlay
+framework, on the phone, the trip (your starting point and the destination
+with its name), each turn's instruction text, arrow, road names and exit
+number, lane arrows, the distance and time to the next turn and to the
+destination, and for each camera warning the kind of camera, which side it
+is on and how far away it is. CarPlay displays them on the car's screen,
+and shows a camera warning as a CarPlay notification while another app is
+on it. The map itself is drawn by the app inside the car's window. If the car can show directions in its instrument cluster or
 head-up display, CarPlay also sends it the turn type, road names, lanes
 and distances; the app opts in to that so the directions appear in front
 of the driver. The app does not turn on route sharing or destination

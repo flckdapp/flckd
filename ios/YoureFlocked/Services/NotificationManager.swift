@@ -366,6 +366,13 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate, Pro
     /// already saying the same thing, and two simultaneous warnings for one
     /// camera is worse than one.
     ///
+    /// The app is also in the foreground while the car's screen shows it,
+    /// with the phone locked. Then the car's own warning
+    /// (`CarPlayCameraAlerts`) is the one saying it, on the screen the
+    /// driver is looking at, so suppressing the phone's still holds. With
+    /// another app on the car's screen and the phone locked the app is in
+    /// the background and the notification goes out as usual.
+    ///
     /// That holds only because the banner is presented above the tab view and
     /// so appears on every screen. It used to be drawn by the map alone, which
     /// made this an unconditional discard: off the map tab the banner was

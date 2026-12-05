@@ -1131,6 +1131,32 @@ the browsing orientation is; the overview (`NavigationMapController.framing`)
 is north-up and flat, framing the rest of the route and the car, and moves
 only when that frame changes by a tenth. The phone never sets the overview.
 
+**Camera warnings.** `CarPlayCameraAlerts` puts a `CPNavigationAlert` on
+the map template, browsing or guiding, whenever the phone's banner moves to
+a new camera (`ProximityAlertEngine.activeAlert`). That event already
+applies Alert Mode, the alert radius with its hysteresis and the camera-type
+filter, and runs from `ProximityMonitor` with no view, so the car warns on a
+CarPlay-only launch with the phone locked. The title names the camera and
+where it is ("Flock camera on the right", then "Flock camera" where space is
+short), the subtitle the distance rounded like the turn card and how many
+others are near; Dismiss closes it, and it goes after eight seconds
+(CarPlay's minimum is five). Unlike the banner, "Enable Alerts" off
+silences it, because it pops up over the map and over other apps as a
+CarPlay notification, which is what that switch governs for notifications
+and speech; and a camera warned about in the last minute isn't warned about
+again, like the entry haptic. CarPlay shows one navigation alert at a time
+and ignores a new one while one is up (`CPMapTemplate.h`), so a new camera
+dismisses what's showing (an earlier camera, or the arrival) and then
+presents; the same camera never stacks, and the arrival dismisses a camera
+warning the same way. With another app on the car's screen,
+`shouldShowNotificationFor` lets every navigation alert through as a
+banner. The spoken warning is unchanged: its own "can see us" rule, through
+the app's voice system and its `.voicePrompt` audio session, which CarPlay
+routes to the car; the voice button's "camera warnings only" keeps it. If
+location access is denied or restricted the car says "Location is off" once,
+over a map with nothing else up. None of the car's text asks the driver to
+use the phone or open Settings (Apple's guideline 2).
+
 **Lifecycle with two scenes.** With a scene-based app, `UIApplication`'s
 active and background notifications describe the app as a whole, and
 `applicationState` reports its most active scene. While the car's scene is
@@ -1156,6 +1182,11 @@ What follows from that:
   speech to its background mode (no model load) while the car still showed
   the app. With another app on the car's screen and the phone locked, both
   are inactive and speech is in background mode, as on a locked phone.
+- `NotificationManager.willPresent` suppresses camera notifications while
+  the app is in the foreground, which includes the car's screen showing it
+  with the phone locked. The car's own warning covers that case; with
+  another app on the car's screen and the phone locked the app is in the
+  background and notifications go out.
 - `LocalValhallaEngine` is torn down only when the app as a whole enters
   the background, so not while the car shows the app, and never while
   guidance runs (`keepAliveInBackground`).
@@ -1165,8 +1196,7 @@ What follows from that:
   car and begins the car's session again, as for any connect mid-trip.
 
 **Not built yet.** Destination search, recents and trip previews in the
-car; camera warnings as `CPNavigationAlert`; the Dashboard and instrument
-cluster scenes.
+car; the Dashboard and instrument cluster scenes.
 
 Debug builds log the launch order under unified logging category `launch`
 (`CarPlayLaunchLog`): `App.init`, `AppServices`, `didFinishLaunching`, every

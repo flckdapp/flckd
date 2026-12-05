@@ -291,7 +291,9 @@ final class CarPlayGuidanceSession {
     }
 
     /// Organic Maps' arrival: a navigation alert naming the destination,
-    /// with Done; the map is back to browsing behind it.
+    /// with Done; the map is back to browsing behind it. CarPlay ignores a
+    /// new alert while one is up, so a camera warning still showing is
+    /// dismissed first.
     private func presentArrival() {
         let name = destination?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let alert = CPNavigationAlert(
@@ -303,7 +305,17 @@ final class CarPlayGuidanceSession {
             duration: 0
         )
         arrivalAlert = alert
-        mapTemplate.present(navigationAlert: alert, animated: true)
+        guard mapTemplate.currentNavigationAlert != nil else {
+            mapTemplate.present(navigationAlert: alert, animated: true)
+            return
+        }
+        let template = mapTemplate
+        template.dismissNavigationAlert(animated: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let arrival = self.arrivalAlert, template.currentNavigationAlert == nil else { return }
+                template.present(navigationAlert: arrival, animated: true)
+            }
+        }
     }
 
     func alertDismissed(_ alert: CPNavigationAlert) {
