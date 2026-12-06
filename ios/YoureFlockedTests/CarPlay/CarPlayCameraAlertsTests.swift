@@ -139,7 +139,10 @@ final class CarPlayNavigationAlertsTests: XCTestCase {
         .init(titles: [title], subtitles: ["450 ft away"], action: "Dismiss", duration: 8)
     }
 
-    private let arrival = CarPlayGuidanceSession.arrivalContent(destinationName: "Test Destination")
+    private let arrival = CarPlayGuidanceSession.arrivalContent(
+        destinationName: "Test Destination",
+        summary: .init(duration: 600, distanceMeters: 8_000, camerasEncountered: 2, alprCount: 2, speedCount: 0,
+                       otherCount: 0, rerouteCount: 1))
     private let locationOff = CarPlayCameraAlerts.locationOffContent
 
     func testACameraWarningIsPresentedAndReported() {
@@ -165,7 +168,8 @@ final class CarPlayNavigationAlertsTests: XCTestCase {
     /// comes back.
     func testTheArrivalComesBackAfterACameraWarning() {
         alerts.showArrival(arrival)
-        XCTAssertEqual(template.presented.last?.titleVariants, ["You have arrived", "Arrived"])
+        XCTAssertEqual(template.presented.last?.titleVariants, ["Arrived at Test Destination", "Arrived"])
+        XCTAssertEqual(template.presented.last?.subtitleVariants.last, "2 cameras could see you")
         XCTAssertEqual(template.presented.last?.duration, 0)
 
         alerts.showCamera(camera("Flock camera ahead"), cameraID: 1)
@@ -182,7 +186,8 @@ final class CarPlayNavigationAlertsTests: XCTestCase {
 
         template.driverDismisses()   // or it timed out
         XCTAssertEqual(template.presented.count, 3)
-        XCTAssertEqual(template.presented.last?.titleVariants, ["You have arrived", "Arrived"])
+        XCTAssertEqual(template.presented.last?.titleVariants, ["Arrived at Test Destination", "Arrived"])
+        XCTAssertEqual(template.presented.last?.subtitleVariants, arrival.subtitles, "with its summary")
         XCTAssertEqual(alerts.showingKind, .arrival)
     }
 

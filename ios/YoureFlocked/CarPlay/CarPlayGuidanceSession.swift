@@ -101,6 +101,7 @@ final class CarPlayGuidanceSession {
         var voiceMode: TripVoiceMode
         /// Read here so the trip estimates follow it (`RouteCameraTracker`).
         var camerasAhead: Int?
+        var summary: NavigationSessionController.TripSummary?
     }
 
     init(
@@ -183,10 +184,11 @@ final class CarPlayGuidanceSession {
     private func readInputs() -> Inputs {
         let state = session.state
         let route = session.currentRoute
+        let summary = session.tripSummary
         return Inputs(
             guidance: .init(
                 active: session.isActive,
-                arrived: session.tripSummary != nil,
+                arrived: summary != nil,
                 rerouting: session.isRerouting || state?.isCalculatingNewRoute == true,
                 route: route.map(Self.identity),
                 hasState: state?.currentProgress != nil
@@ -195,7 +197,8 @@ final class CarPlayGuidanceSession {
             state: state,
             destination: session.destination,
             voiceMode: session.voiceMode,
-            camerasAhead: session.routeCameraProgress.camerasAhead
+            camerasAhead: session.routeCameraProgress.camerasAhead,
+            summary: summary
         )
     }
 
@@ -232,7 +235,7 @@ final class CarPlayGuidanceSession {
                 }
             case .finish:
                 navigation?.finishTrip()
-                presentArrival()
+                presentArrival(summary: inputs.summary)
                 finishSession()
             case .cancel:
                 navigation?.cancelTrip()
@@ -304,14 +307,46 @@ final class CarPlayGuidanceSession {
     /// with Done; the map is back to browsing behind it. Shown through
     /// `CarPlayNavigationAlerts`, which gives way to a camera warning and
     /// brings the arrival back after it.
-    private func presentArrival() {
-        alerts.showArrival(Self.arrivalContent(destinationName: destination?.name))
+    private func presentArrival(summary: NavigationSessionController.TripSummary?) {
+        alerts.showArrival(Self.arrivalContent(destinationName: destination?.name, summary: summary,
+                                               useMetric: DistanceUnits.selected() == .metric))
     }
 
-    static func arrivalContent(destinationName: String?) -> CarPlayNavigationAlerts.Content {
+    /// The title names the destination ("Arrived at …", then "Arrived"
+    /// where space is short). The subtitle carries the phone's arrival card
+    /// (`TripSummaryView`) in its words, most important first, longest
+    /// variant first: "3 cameras could see you · 2 reroutes · 24 min ·
+    /// 18 mi", then fewer facts, down to the cameras alone. Reroutes are
+    /// left out when there were none; the card's per-type breakdown is left
+    /// to the phone.
+    static func arrivalContent(destinationName: String?, summary: NavigationSessionController.TripSummary? = nil,
+                               useMetric: Bool = false) -> CarPlayNavigationAlerts.Content {
         let name = destinationName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return .init(titles: ["You have arrived", "Arrived"], subtitles: name.isEmpty ? [] : [name],
+        let titles = name.isEmpty ? ["You have arrived", "Arrived"] : ["Arrived at \(name)", "Arrived"]
+        return .init(titles: titles, subtitles: summary.map { arrivalSubtitles($0, useMetric: useMetric) } ?? [],
                      action: "Done", duration: 0)
+    }
+
+    static func arrivalSubtitles(_ summary: NavigationSessionController.TripSummary, useMetric: Bool) -> [String] {
+        let format = NavigationFormat(useMetric: useMetric)
+        var facts = [camerasSawYou(summary.camerasEncountered)]
+        switch summary.rerouteCount {
+        case ...0: break
+        case 1: facts.append("1 reroute")
+        default: facts.append("\(summary.rerouteCount) reroutes")
+        }
+        facts.append(format.duration(summary.duration))
+        facts.append(format.distance(summary.distanceMeters))
+        return stride(from: facts.count, to: 0, by: -1).map { facts.prefix($0).joined(separator: " · ") }
+    }
+
+    /// The phone card's headline.
+    static func camerasSawYou(_ count: Int) -> String {
+        switch count {
+        case ...0: return "No cameras could see you"
+        case 1: return "1 camera could see you"
+        default: return "\(count) cameras could see you"
+        }
     }
 
     // MARK: - Trip

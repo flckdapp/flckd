@@ -1284,9 +1284,14 @@ The patterns are other apps', named where they come from:
   doesn't implement. Trips use waypoints from iOS 26.4, with the
   `nameVariants` initialiser only from 27.0 (the 26.4 and 26.5 runtimes'
   CarPlay binaries lack it), and map items before 26.4.
-- Arrival: Organic Maps' navigation alert naming the destination, with
-  Done, and the map back to browsing; shown through `CarPlayNavigationAlerts`
-  (below).
+- Arrival: Organic Maps' navigation alert naming the destination
+  ("Arrived at …", then "Arrived"), with Done, and the map back to
+  browsing; shown through `CarPlayNavigationAlerts` (below). The subtitle is
+  the phone's arrival card (`TripSummary`) in its words, longest variant
+  first: "3 cameras could see you · 2 reroutes · 24 min · 18 mi", then
+  fewer facts down to the cameras alone. Reroutes are left out when there
+  were none, and the card's per-type breakdown stays on the phone. The trip
+  summary holds no count of cameras avoided, so the car doesn't show one.
 - Maneuvers show as banners over other apps (`shouldShowNotificationFor`,
   `shouldUpdateNotificationFor`); the lane strip doesn't.
 - The guidance card and trip estimates are white and light by day, black
