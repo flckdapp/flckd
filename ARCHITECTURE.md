@@ -1405,9 +1405,16 @@ opens the session's `optionsPanel`, a `CPMapPanel` built by
   and none is ticked, as the button is.
 - End Route: as End in the bar.
 
-There is one panel per navigation session; its sections are replaced when
-the level or voice state changes, whichever screen changed it, and
-`CPMapPanel.h` says a panel on screen follows. Items are `CPListItem`s
+When the level or voice state changes, whichever screen changed it, the
+session is given a new panel with the ticks moved. Replacing the sections
+of the panel already assigned isn't enough: the session passes that on
+(`updateOptionsPanel:`, logged from the session in a test), but on the car
+reopening the panel still showed the ticks it was first given. Assigning a
+panel (`setOptionsPanel:`) is what CarPlay shows at the start of every
+trip, so every change is assigned that way, and again after a reroute's
+resume in case the car reset the trip's panel. The old panel's sections
+are changed first as well, in case it is open (`CPMapPanel.h`: a panel on
+screen follows its sections). Items are `CPListItem`s
 wrapped in `CPMapPanelItem(listItem:)`; their handlers call the completion
 at once and run the choice through `CarPlayMain`, as CarPlay names no
 thread for them. On iOS 26 there is no options panel and nothing else

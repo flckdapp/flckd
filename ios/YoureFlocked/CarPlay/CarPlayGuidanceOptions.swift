@@ -83,10 +83,18 @@ enum CarPlayGuidanceOptions {
     }
 }
 
-/// The options panel on a navigation session. One `CPMapPanel` per
-/// session, its sections replaced when the trip's level or voice state
-/// changes so the ticks follow (`CPMapPanel.h`: changed sections update a
-/// panel already on screen).
+/// The options panel on a navigation session.
+///
+/// When the trip's level or voice state changes, the session gets a new
+/// `CPMapPanel` with the ticks moved. Changing the sections of the panel
+/// already assigned isn't enough: the session does pass that on to CarPlay
+/// (`updateOptionsPanel:`, as logged from the session in a test), but on
+/// the car (CarPlay Simulator, iOS 27) reopening the panel still showed the
+/// ticks it was first given. Assigning a panel (`setOptionsPanel:`) is what
+/// CarPlay demonstrably shows, at the start of every trip, so every change
+/// is assigned the same way. The old panel's sections are changed first as
+/// well, in case it is open on the car (`CPMapPanel.h`: a panel on screen
+/// follows its sections).
 @available(iOS 27.0, *)
 @MainActor
 final class CarPlayGuidanceOptionsPanel {
@@ -95,6 +103,8 @@ final class CarPlayGuidanceOptionsPanel {
     private let onSelect: @MainActor (CarPlayGuidanceOptions.Action) -> Void
     private var panel: CPMapPanel?
     private var shown: [CarPlayGuidanceOptions.Section] = []
+    /// The session the panel belongs to; the guidance session owns it.
+    private weak var navigation: CPNavigationSession?
 
     init(mapTemplate: CPMapTemplate, onSelect: @escaping @MainActor (CarPlayGuidanceOptions.Action) -> Void) {
         self.mapTemplate = mapTemplate
@@ -103,6 +113,7 @@ final class CarPlayGuidanceOptionsPanel {
 
     /// Gives a new session its panel.
     func attach(to navigation: CPNavigationSession, sections: [CarPlayGuidanceOptions.Section]) {
+        self.navigation = navigation
         navigation.optionsPanel = makePanel(sections)
     }
 
@@ -115,11 +126,14 @@ final class CarPlayGuidanceOptionsPanel {
         return panel
     }
 
-    /// Updates the panel's rows if they changed.
-    func update(_ sections: [CarPlayGuidanceOptions.Section]) {
-        guard let panel, sections != shown else { return }
-        shown = sections
+    /// Gives the session a new panel with these rows, if they changed or
+    /// `force` (after a reroute's resume, in case CarPlay reset the trip's
+    /// panel with it).
+    func update(_ sections: [CarPlayGuidanceOptions.Section], force: Bool = false) {
+        guard let panel, force || sections != shown else { return }
         panel.sections = makeSections(sections)
+        let fresh = makePanel(sections)
+        navigation?.optionsPanel = fresh
     }
 
     private func selected(_ action: CarPlayGuidanceOptions.Action) {

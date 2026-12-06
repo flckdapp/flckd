@@ -263,12 +263,16 @@ final class CarPlayGuidanceSession {
 
     /// The ticks follow the trip's level and voice state, whichever screen
     /// changed them.
-    private func refreshOptions(level: AvoidanceLevel) {
+    private func refreshOptions(level: AvoidanceLevel, force: Bool = false) {
         avoidanceLevel = level
         if #available(iOS 27.0, *) {
-            (optionsStorage as? CarPlayGuidanceOptionsPanel)?.update(optionSections)
+            (optionsStorage as? CarPlayGuidanceOptionsPanel)?.update(optionSections, force: force)
         }
     }
+
+    /// The panel the car's session has now, for tests.
+    @available(iOS 27.0, *)
+    var sessionOptionsPanel: CPMapPanel? { navigation?.optionsPanel }
 
     private var optionSections: [CarPlayGuidanceOptions.Section] {
         CarPlayGuidanceOptions.sections(level: avoidanceLevel, voice: voiceState)
@@ -742,5 +746,8 @@ final class CarPlayGuidanceSession {
         tripKey = nil
         tripCameras = nil
         Self.log.info("carplay guidance resumed: \(self.planned.count) maneuvers")
+        // The same session object resumes, but give it the panel again in
+        // case the car reset it with the trip.
+        refreshOptions(level: avoidanceLevel, force: true)
     }
 }
