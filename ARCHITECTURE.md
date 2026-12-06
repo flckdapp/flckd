@@ -82,6 +82,7 @@ ios/
       CarPlayMapControls.swift        pure button, pan, content-style and inset rules
       CarPlayTripFlow.swift           destination, trip preview and Go on the car, following TripPlanner
       CarPlayDestinations.swift       the Destination list: search, nearby categories, recents
+      CarPlayGuidanceOptions.swift    the options panel during guidance (iOS 27): avoidance, voice, End Route
       CarPlayTripText.swift           pure car wording, trip phases, bar and list-limit rules
       CarPlayDashboardSceneDelegate.swift  the Dashboard scene: its map card and shortcut buttons
       CarPlayDashboardShortcuts.swift the shortcut buttons, and handing a press to the main CarPlay scene
@@ -1010,7 +1011,8 @@ The app is a CarPlay navigation app (entitlement
 shows the driving map: the same route, puck, cameras and following camera as
 the phone while guidance runs, and the car's position and the nearby cameras
 when it doesn't. While guidance runs the car also has the turn card, lanes, trip
-estimates, the voice button and End. A destination can be picked, its route
+estimates, the voice button and End, and from iOS 27 an options panel for
+the avoidance level, the voice mode and End Route. A destination can be picked, its route
 choices previewed, the avoidance level changed and guidance started from the
 car alone, with the phone's window never opened. The CarPlay Dashboard shows
 the app's map, with two shortcut buttons while no guidance runs, and the
@@ -1289,7 +1291,8 @@ The patterns are other apps', named where they come from:
   unchanged.
 - Reroute: `pauseTrip(for: .rerouting)` while Ferrostar reroutes, then
   `resumeTrip(updatedRouteSegments:currentSegment:rerouteReason:)` with the
-  new route's maneuvers (iOS 26.4 and later; `resumeTrip(updatedRouteInformation:)`
+  new route's maneuvers (reason `.missedTurn`, or `.alternateRoute` after a
+  level picked in the options panel; iOS 26.4 and later; `resumeTrip(updatedRouteInformation:)`
   before, whose route information needs a lane guidance even when empty, as
   Organic Maps found). The segment is only passed to resume, never added
   with `addRouteSegments`, and carries no coordinates; route sharing is
@@ -1321,6 +1324,32 @@ to the detailed view. Detailed is the heading-up 3D follow camera whatever
 the browsing orientation is; the overview (`NavigationMapController.framing`)
 is north-up and flat, framing the rest of the route and the car, and moves
 only when that frame changes by a tenth. The phone never sets the overview.
+
+**Options during guidance (iOS 27).** The ellipsis on the trip estimates
+opens the session's `optionsPanel`, a `CPMapPanel` built by
+`CarPlayGuidanceOptions` with eight list items, inside Apple's twelve:
+
+- Camera Avoidance: Low, Balanced, High, Max, the trip's level ticked.
+  Another level closes the panel and reroutes the trip from where the car
+  is at that level (`NavigationSessionController.setAvoidanceLevel`, under
+  Turn-by-turn navigation), storing it where the phone's slider keeps it,
+  so the next preview starts there too. The car pauses for the reroute and
+  resumes with the new route as for any reroute, with the same chime.
+  The trip's level picked again does nothing.
+- Voice: All Prompts, Camera Warnings Only, Muted, the voice button's
+  state ticked (`setVoiceMode`); the panel stays open and the tick moves.
+  The voice buttons on both screens show the same state and carry on
+  cycling from it. With the master Voice switch off the rows are disabled
+  and none is ticked, as the button is.
+- End Route: as End in the bar.
+
+There is one panel per navigation session; its sections are replaced when
+the level or voice state changes, whichever screen changed it, and
+`CPMapPanel.h` says a panel on screen follows. Items are `CPListItem`s
+wrapped in `CPMapPanelItem(listItem:)`; their handlers call the completion
+at once and run the choice through `CarPlayMain`, as CarPlay names no
+thread for them. On iOS 26 there is no options panel and nothing else
+changes.
 
 **Camera warnings.** `CarPlayCameraAlerts` puts a `CPNavigationAlert` on
 the map template, browsing or guiding, whenever the phone's banner moves to

@@ -85,6 +85,10 @@ final class CarPlayGuidanceSession {
 
     private var running = false
     private var observationGeneration = 0
+    /// The trip's avoidance level, for the options panel's tick.
+    private var avoidanceLevel = RoutePlanOptions.defaultAvoidanceLevel
+    /// The session's `CarPlayGuidanceOptionsPanel` (iOS 27).
+    private var optionsStorage: AnyObject?
     private var defaultsObserver: NSObjectProtocol?
 
     private struct Shown: Equatable {
@@ -101,6 +105,7 @@ final class CarPlayGuidanceSession {
         var voiceMode: TripVoiceMode
         /// Read here so the trip estimates follow it (`RouteCameraTracker`).
         var camerasAhead: Int?
+        var avoidanceLevel: AvoidanceLevel
         var summary: NavigationSessionController.TripSummary?
     }
 
@@ -198,6 +203,7 @@ final class CarPlayGuidanceSession {
             destination: session.destination,
             voiceMode: session.voiceMode,
             camerasAhead: session.routeCameraProgress.camerasAhead,
+            avoidanceLevel: session.avoidanceLevel,
             summary: summary
         )
     }
@@ -212,6 +218,7 @@ final class CarPlayGuidanceSession {
 
     private func apply(_ inputs: Inputs) {
         refreshVoice(mode: inputs.voiceMode)
+        refreshOptions(level: inputs.avoidanceLevel)
         // The arrival stays wanted while the trip is in its arrived state:
         // until the summary is dismissed or a new trip starts.
         if !inputs.guidance.arrived { alerts.clearArrival() }
@@ -249,6 +256,40 @@ final class CarPlayGuidanceSession {
         guard state != voiceState else { return }
         voiceState = state
         onVoiceChange?()
+        refreshOptions(level: avoidanceLevel)
+    }
+
+    // MARK: - Options Panel
+
+    /// The ticks follow the trip's level and voice state, whichever screen
+    /// changed them.
+    private func refreshOptions(level: AvoidanceLevel) {
+        avoidanceLevel = level
+        if #available(iOS 27.0, *) {
+            (optionsStorage as? CarPlayGuidanceOptionsPanel)?.update(optionSections)
+        }
+    }
+
+    private var optionSections: [CarPlayGuidanceOptions.Section] {
+        CarPlayGuidanceOptions.sections(level: avoidanceLevel, voice: voiceState)
+    }
+
+    @available(iOS 27.0, *)
+    private func attachOptions(to navigation: CPNavigationSession) {
+        let options = CarPlayGuidanceOptionsPanel(mapTemplate: mapTemplate) { [weak self] action in
+            self?.optionSelected(action)
+        }
+        options.attach(to: navigation, sections: optionSections)
+        optionsStorage = options
+    }
+
+    private func optionSelected(_ action: CarPlayGuidanceOptions.Action) {
+        guard isNavigating else { return }
+        switch action {
+        case .avoidance(let level): session.setAvoidanceLevel(level)
+        case .voice(let mode): session.setVoiceMode(mode)
+        case .end: endFromCar()
+        }
     }
 
     // MARK: - Start And End
@@ -261,6 +302,7 @@ final class CarPlayGuidanceSession {
         self.trip = trip
         let navigation = mapTemplate.startNavigationSession(for: trip)
         self.navigation = navigation
+        if #available(iOS 27.0, *) { attachOptions(to: navigation) }
         install(route)
         if !orderedGuidances.isEmpty { navigation.add(orderedGuidances) }
         navigation.add(chronologicalManeuvers())
@@ -282,6 +324,7 @@ final class CarPlayGuidanceSession {
 
     private func reset() {
         navigation = nil
+        optionsStorage = nil
         trip = nil
         origin = nil
         installedRoute = nil
@@ -645,7 +688,7 @@ final class CarPlayGuidanceSession {
         if !paused { navigation.pauseTrip(for: .rerouting, description: nil) }
         paused = true
         install(route)
-        resume(state: state)
+        resume(state: state, cause: session.rerouteCause)
     }
 
     /// Resumes with the installed route.
@@ -661,7 +704,7 @@ final class CarPlayGuidanceSession {
     /// Before 26.4 the route information carries the same maneuvers. Either
     /// way the maneuvers arrive with the resume, so they aren't added
     /// separately.
-    private func resume(state: NavigationState?) {
+    private func resume(state: NavigationState?, cause: NavigationSessionController.RerouteCause = .leftRoute) {
         guard let navigation, !planned.isEmpty, let route = installedRoute else { return }
         let completed = state.flatMap(completedSteps) ?? 0
         let index = min(completed, planned.count - 1)
@@ -690,7 +733,10 @@ final class CarPlayGuidanceSession {
                 maneuvers: maneuvers, laneGuidances: orderedGuidances, currentManeuvers: [current],
                 currentLaneGuidance: currentGuidance, tripTravelEstimates: tripEstimate,
                 maneuverTravelEstimates: maneuverEstimate, coordinates: [])
-            navigation.resumeTrip(updatedRouteSegments: [segment], currentSegment: segment, rerouteReason: .missedTurn)
+            // A level picked in the options panel is a route the driver
+            // chose, not a missed turn.
+            let reason: CPRerouteReason = cause == .avoidanceChanged ? .alternateRoute : .missedTurn
+            navigation.resumeTrip(updatedRouteSegments: [segment], currentSegment: segment, rerouteReason: reason)
         } else {
             navigation.resumeTrip(updatedRouteInformation: CPRouteInformation(
                 maneuvers: maneuvers, laneGuidances: orderedGuidances, currentManeuvers: [current],
