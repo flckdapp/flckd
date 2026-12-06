@@ -321,8 +321,10 @@ final class CarPlayGuidanceTests: XCTestCase {
         XCTAssertNotNil(UIImage(systemName: CarPlayGuidance.CameraDetail.symbolName))
     }
 
-    @available(iOS 27.0, *)
-    func testTheCameraDetailIsACustomRouteDetail() {
+    /// XCTest runs `@available` test methods on older runtimes too, so the
+    /// check has to be inside: on iOS 26 this API is absent and the call crashes.
+    func testTheCameraDetailIsACustomRouteDetail() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("CPTravelEstimates.routeDetails needs iOS 27") }
         let detail = CPRouteDetail(symbolName: CarPlayGuidance.CameraDetail.symbolName, value: "3 cameras")
         detail.symbolTintColor = .systemRed
         let estimates = CPTravelEstimates(distanceRemaining: Measurement(value: 5, unit: UnitLength.miles),
