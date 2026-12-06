@@ -1860,7 +1860,9 @@ doesn't un-pass a camera, and nothing is passed off the route, where
 Ferrostar measures from a road the car has left. The tracker publishes the
 route's cameras and those passed, and the count ahead, only when one
 changes, so screens that follow it redraw when a camera is passed, not on
-every fix.
+every fix. After a reroute it keeps publishing the previous route's until
+the new route's build lands, so the markers and the car's camera detail
+don't blink out on every reroute.
 
 Navigation seeds exposure with the planner's corridor cameras and merges nearby
 updates without discarding the seed. Per-route DEBUG camera diagnostics use

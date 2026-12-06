@@ -162,9 +162,11 @@ enum CameraMarkerRelevance: Equatable, Sendable {
 final class RouteCameraTracker {
 
     /// The route's cameras and those passed; nil with no route, or until
-    /// the first build for a route is done.
+    /// the trip's first build is done. After a reroute, the previous route's
+    /// until the new route's build is done.
     private(set) var marks: RouteCameraMarks?
-    /// Cameras still ahead on the route; nil until known.
+    /// Cameras still ahead on the route; nil until known, and the previous
+    /// route's count while a reroute's build runs.
     private(set) var camerasAhead: Int?
 
     @ObservationIgnored private let storeCameras: @MainActor () -> [SurveillanceCamera]
@@ -199,8 +201,13 @@ final class RouteCameraTracker {
         self.seed = seed
         progress = nil
         traveled = 0
-        publish()
-        guard path != nil else { return }
+        // A new route keeps the last route's marks and count until its own
+        // build lands, so the markers and the car's camera detail don't
+        // blink out on every reroute.
+        guard path != nil else {
+            publish()
+            return
+        }
         rebuild()
     }
 
