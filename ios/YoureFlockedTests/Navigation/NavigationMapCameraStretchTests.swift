@@ -40,8 +40,9 @@ final class NavigationMapCameraStretchTests: XCTestCase {
         XCTAssertEqual(map.routeOverlays.map(\.title), ["route-casing", nil, NavigationMapController.cameraStretchTitle,
                                                        NavigationMapController.cameraStretchTitle],
                        "casing, line, then the stretches on top")
-        // 250-350 m crosses the 300 m vertex: start, vertex, end.
-        XCTAssertEqual(map.routeOverlays[2].points, 3)
+        // 250-350 m crosses the 300 m vertex, which lies on a straight
+        // road, so the drawn stretch keeps only its ends (`RouteLineShape`).
+        XCTAssertEqual(map.routeOverlays[2].points, 2)
         XCTAssertEqual(map.routeOverlays[3].points, 2)
     }
 

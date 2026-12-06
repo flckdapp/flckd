@@ -337,6 +337,17 @@ import UIKit
         }
     }
 
+    /// The coordinates of each route-level polyline with `title` (nil for
+    /// the line), back to front. For tests.
+    func routeOverlayCoordinates(title: String?) -> [[CLLocationCoordinate2D]] {
+        map.overlays(in: Self.routeOverlayLevel).compactMap { overlay in
+            guard let polyline = overlay as? MKPolyline, polyline.title == title else { return nil }
+            var points = [CLLocationCoordinate2D](repeating: kCLLocationCoordinate2DInvalid, count: polyline.pointCount)
+            polyline.getCoordinates(&points, range: NSRange(location: 0, length: polyline.pointCount))
+            return points
+        }
+    }
+
     /// The title of a camera-visible stretch's polyline.
     static let cameraStretchTitle = "camera-stretch"
 
@@ -685,13 +696,15 @@ import UIKit
         if !sameGeometry(geometry, snapshot.remainingGeometry) {
             geometry = snapshot.remainingGeometry
             map.removeOverlays(map.overlays)
-            if geometry.count > 1 {
-                let casing = MKPolyline(coordinates: geometry, count: geometry.count)
+            // Shaped so MapKit draws all of it (`RouteLineShape`).
+            let drawn = RouteLineShape.drawable(geometry)
+            if drawn.count > 1 {
+                let casing = MKPolyline(coordinates: drawn, count: drawn.count)
                 casing.title = "route-casing"
                 // Above roads, below labels, so street names stay readable
                 // over the line. Annotations draw above both levels.
                 map.addOverlay(casing, level: Self.routeOverlayLevel)
-                map.addOverlay(MKPolyline(coordinates: geometry, count: geometry.count), level: Self.routeOverlayLevel)
+                map.addOverlay(MKPolyline(coordinates: drawn, count: drawn.count), level: Self.routeOverlayLevel)
             }
             // Removed with the rest; back on top of the new line.
             stretchOverlays = []
@@ -783,7 +796,7 @@ import UIKit
         map.removeOverlays(stretchOverlays)
         stretchOverlays = []
         guard geometry.count > 1, let cameraStretches else { return }
-        stretchOverlays = cameraStretches.lines.map { line in
+        stretchOverlays = cameraStretches.lines.map { RouteLineShape.drawable($0) }.filter { $0.count > 1 }.map { line in
             let polyline = MKPolyline(coordinates: line, count: line.count)
             polyline.title = Self.cameraStretchTitle
             return polyline

@@ -112,6 +112,7 @@ ios/
         NavigationFormat.swift        distance, duration and arrival-time text
         NavigationSnapshot.swift      what the driving screen draws, built from the session outside any view
         NavigationMapController.swift UIKit driving map: retained MapKit map, display-linked puck and follow camera
+        RouteLineShape.swift          the route line's points as handed to MapKit, without the bends MapKit mis-draws
         NavigationMotionMap.swift     the controller in SwiftUI, for the phone's driving screen
     ViewModels/
       MapViewModel.swift            map state, filtering, proximity coordination
@@ -902,6 +903,22 @@ Decisions:
   route, the line shows through around its letters. MapKit has no public way
   to hide buildings, and when the map is tilted they are drawn over the line,
   so a tall building on the near corner can hide part of a turn.
+- **The route line is simplified before MapKit draws it.** On the standard
+  map, MapKit's vector drawing can leave out the segments either side of a
+  vertex that bends a polyline only about one to two metres sideways, in the
+  far half of a tilted map at highway zoom (camera distance around 1000 m or
+  more). Valhalla's shapes have such vertices along straight streets, so at
+  one turn the line stopped at the corner and resumed farther along the new
+  street, every time. The coordinates handed to MapKit were whole; the same
+  shape drew correctly flat, on the imagery map, over water, and with the
+  bend at three quarters of a metre or less, or at two metres or more. `RouteLineShape.drawable` drops
+  repeated points and any vertex within 2 m of the line through the points
+  kept around it (Douglas–Peucker), so no such bend reaches MapKit. Every
+  corner and curve that bends the road by more stays, and every route point
+  stays within 2 m of the drawn line, so it follows the road and never cuts
+  a block. The line, its casing and the camera stretches are all shaped this
+  way; the route geometry itself, used for the puck's motion, the overview
+  framing and the stretches' sampling, is unchanged.
 - **Where cameras can see the route is drawn on the line.** The stretches of
   the route a camera can see, by the route-count rule
   (`RouteCameraCount.stretches`, the cameras the route card counts), are
