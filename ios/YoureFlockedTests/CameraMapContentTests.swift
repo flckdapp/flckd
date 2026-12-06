@@ -26,6 +26,19 @@ final class CameraMapContentTests: XCTestCase {
         XCTAssertFalse(CameraMapContent.contains(Self.region, padded: outside.coordinate))
     }
 
+    /// Suspected locations follow the cameras' padded region, and past the
+    /// limit the ones nearest the centre are kept.
+    func testSuspectedLocationsAreCulledToTheRegionAndCapped() {
+        func location(_ id: Int, _ latitude: Double, _ longitude: Double) -> SuspectedLocation {
+            SuspectedLocation(ticketNo: "T\(id)", latitude: latitude, longitude: longitude, workDoneFor: nil, address: nil)
+        }
+        let all = [location(1, 0.02, 0), location(2, 0.06, 0), location(3, 0.07, 0), location(4, 0, 0.001)]
+        XCTAssertEqual(CameraMapContent.suspected(all, region: Self.region).map(\.id), ["T1", "T2", "T4"])
+        XCTAssertEqual(CameraMapContent.suspected(all, region: Self.region, limit: 2).map(\.id), ["T4", "T1"],
+                       "nearest the centre first")
+        XCTAssertEqual(CameraMapContent.suspectedLimit, 300)
+    }
+
     func testPastTheThresholdTheRegionIsClustered() {
         let many = (0..<20).map { Self.camera(Int64($0), 0.001 * Double($0 % 5), 0.001 * Double($0 / 5)) }
         let individual = CameraMapContent.content(cameras: many, region: Self.region, threshold: 20)

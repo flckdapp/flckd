@@ -26,6 +26,9 @@ struct NavigationSnapshot {
     /// The cameras on the route shown and those the car has passed, for
     /// marker styles; nil with no route (every marker in the usual style).
     var cameraMarks: RouteCameraMarks?
+    /// Suspected locations to draw, when the user turned them on. Drawn
+    /// only by a map that culls to its visible region (CarPlay's).
+    var suspectedLocations: [SuspectedLocation] = []
     var status: NavigationStatus = .quiet
     var voiceMode: TripVoiceMode = .all
     var voiceEnabled: Bool = true

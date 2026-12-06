@@ -78,6 +78,7 @@ ios/
       CarPlaySceneDelegate.swift      the CarPlay scene: the map in the car's window, CPMapTemplate and its map buttons
       CarPlayMapViewController.swift  the car window's root: the driving map, its insets, the car's light or dark
       CarPlayMapFeed.swift            map snapshots from the shared session, or the latest fix, by observation
+      CarPlaySuspectedLocations.swift the suspected-location layer for the car's maps, only while turned on
       CarPlayMapControls.swift        pure button, pan, content-style and inset rules
       CarPlayTripFlow.swift           destination, trip preview and Go on the car, following TripPlanner
       CarPlayDestinations.swift       the Destination list: search, nearby categories, recents
@@ -1118,6 +1119,19 @@ main map and the Dashboard's, and to the phone's driving screen, which is
 the same controller fed by the same snapshot builder: its markers include
 the planner's corridor cameras off the route, which dim the same way, so the
 two screens agree on which cameras matter.
+
+With Settings' "Show Suspected Locations" on, the car's maps also draw the
+phone map's suspected-location layer: the same `SuspectedLocationService`
+data and the same small yellow dot, below the cameras. One
+`CarPlaySuspectedLocations` serves both car maps. It reads the setting when
+a car map starts and whenever defaults change, and asks the service for the
+file (its week-old cache, else the ALPRWatch download) only once the setting
+is on, so the car never fetches what the user hasn't switched on, as
+PRIVACY.md says; off empties the layer at once, and a failed load is tried
+again the next time a car map starts. Dots are culled with the camera
+markers: those in the visible region plus the same margin, at most 300, the
+nearest the centre first, diffed by ticket so unchanged dots keep their
+annotations. The phone's driving screen doesn't draw them.
 
 Loading follows the view too, as on the phone: each reconcile passes the
 region to `CarPlayIdleCameras`, which asks the store for the region's

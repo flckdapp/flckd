@@ -130,6 +130,8 @@ import UIKit
     private var renderRoute: [CLLocationCoordinate2D] = []
     private var annotationCenter: CLLocationCoordinate2D?
     private var clusterAnnotations: [String: CameraClusterAnnotation] = [:]
+    private var suspected: [SuspectedLocation] = []
+    private var suspectedAnnotations: [String: SuspectedLocationAnnotation] = [:]
     private var culledRegion: MKCoordinateRegion?
     private var cullTask: Task<Void, Never>?
     private var cullForced = false
@@ -269,6 +271,9 @@ import UIKit
         stopFollowing()
         map.setRegion(region, animated: false)
     }
+
+    /// How many suspected-location dots are on the map now.
+    var shownSuspectedLocations: Int { map.annotations.filter { $0 is SuspectedLocationAnnotation }.count }
 
     /// How many camera markers and cluster badges are on the map now.
     var shownCameraMarkers: (cameras: Int, clusters: Int) {
@@ -624,6 +629,10 @@ import UIKit
             replaceCameras(with: snapshot.cameras)
             if configuration.camerasInView { scheduleCull(force: true) }
         }
+        if configuration.camerasInView, snapshot.suspectedLocations != suspected {
+            suspected = snapshot.suspectedLocations
+            scheduleCull(force: true)
+        }
         if snapshot.cameraMarks != cameraMarks {
             let previous = cameraMarks
             cameraMarks = snapshot.cameraMarks
@@ -784,6 +793,19 @@ import UIKit
         for (key, annotation) in newClusters { clusterAnnotations[key] = annotation }
         map.addAnnotations(newClusters.map(\.1))
 
+        // Suspected locations, when turned on: those in view, diffed by ID
+        // like the clusters.
+        let nextSuspected = Dictionary(CameraMapContent.suspected(suspected, region: region).map { ($0.id, $0) },
+                                       uniquingKeysWith: { first, _ in first })
+        let staleSuspected = suspectedAnnotations.filter { nextSuspected[$0.key] == nil }
+        map.removeAnnotations(Array(staleSuspected.values))
+        for key in staleSuspected.keys { suspectedAnnotations[key] = nil }
+        let newSuspected = nextSuspected.filter { suspectedAnnotations[$0.key] == nil }.map { key, location in
+            (key, SuspectedLocationAnnotation(location))
+        }
+        for (key, annotation) in newSuspected { suspectedAnnotations[key] = annotation }
+        map.addAnnotations(newSuspected.map(\.1))
+
         onVisibleRegionChange?(region)
     }
 
@@ -905,6 +927,14 @@ import UIKit
             view.frame = artwork.frame
             view.addSubview(artwork)
             view.isHidden = true
+            return view
+        }
+        if annotation is SuspectedLocationAnnotation {
+            // The phone map's dot. Display only, below the cameras.
+            let view = MKAnnotationView(annotation: annotation, reuseIdentifier: "suspected-location")
+            view.addSubview(SuspectedLocationDot())
+            view.frame = CGRect(x: 0, y: 0, width: 10, height: 10)
+            view.zPriority = .min
             return view
         }
         if let cluster = annotation as? CameraClusterAnnotation {
@@ -1029,6 +1059,31 @@ private final class CameraClusterAnnotation: MKPointAnnotation {
     }
 
     static func key(for cluster: CameraMapContent.Cluster) -> String { "\(cluster.id)-\(cluster.count)" }
+}
+
+/// A suspected location's annotation, keyed by its ticket.
+private final class SuspectedLocationAnnotation: MKPointAnnotation {
+    init(_ location: SuspectedLocation) {
+        super.init()
+        coordinate = location.coordinate
+        title = "Suspected ALPR"
+    }
+}
+
+/// The phone map's suspected-location dot in UIKit: a 10 point yellow
+/// circle with a faint dark edge.
+private final class SuspectedLocationDot: UIView {
+    init() {
+        super.init(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+        backgroundColor = .systemYellow
+        layer.cornerRadius = 5
+        layer.borderColor = UIColor.black.withAlphaComponent(0.35).cgColor
+        layer.borderWidth = 1
+        isUserInteractionEnabled = false
+        accessibilityLabel = "Suspected ALPR"
+    }
+
+    required init?(coder: NSCoder) { nil }
 }
 
 /// The phone map's cluster badge in UIKit: the count in a red circle.

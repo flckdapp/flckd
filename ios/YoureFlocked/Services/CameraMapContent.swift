@@ -99,6 +99,25 @@ enum CameraMapContent {
         return Content(clusters: clusters)
     }
 
+    /// Most suspected-location dots a map draws at once.
+    static let suspectedLimit = 300
+
+    /// The suspected locations to draw for `region`: those in the padded
+    /// region, as for cameras, and past `limit` the ones nearest its centre,
+    /// so a zoomed-out view doesn't add thousands of dots.
+    static func suspected(_ locations: [SuspectedLocation], region: MKCoordinateRegion,
+                          limit: Int = suspectedLimit) -> [SuspectedLocation] {
+        let inView = locations.filter { contains(region, padded: $0.coordinate) }
+        guard inView.count > limit else { return inView }
+        let center = region.center
+        let scale = cos(center.latitude * .pi / 180)
+        func distance(_ location: SuspectedLocation) -> Double {
+            let dx = (location.longitude - center.longitude) * scale, dy = location.latitude - center.latitude
+            return dx * dx + dy * dy
+        }
+        return Array(inView.sorted { distance($0) < distance($1) }.prefix(limit))
+    }
+
     /// Whether markers drawn for `old` need redrawing for `new`: the centre
     /// has moved past half the drawn margin (0.15 of the span each side), or
     /// the span changed by more than a fifth. Smaller moves stay inside what

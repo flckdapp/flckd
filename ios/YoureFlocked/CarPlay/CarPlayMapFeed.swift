@@ -36,6 +36,7 @@ final class CarPlayMapFeed {
     private let idleCameras: @MainActor (CLLocation?) -> [SurveillanceCamera]
     private let stopIdleCameras: @MainActor () -> Void
     private let coverRegion: @MainActor (MKCoordinateRegion) -> Void
+    private let suspected: @MainActor () -> [SuspectedLocation]
     private var combined = CameraUnion()
     private let voiceEnabled: @MainActor () -> Bool
     private let rerouteNoticeSeconds: Double
@@ -60,6 +61,8 @@ final class CarPlayMapFeed {
     ///   - idleCameras: the cameras for the idle snapshot near a fix, also
     ///     read inside observation.
     ///   - stopIdleCameras: called by `stop()`.
+    ///   - suspected: the suspected locations to draw, read inside
+    ///     observation; empty while the setting is off.
     ///   - rerouteNoticeSeconds: how long a reroute result counts as shown.
     init(
         session: NavigationSessionController,
@@ -69,6 +72,7 @@ final class CarPlayMapFeed {
         idleCameras: @escaping @MainActor (CLLocation?) -> [SurveillanceCamera] = { _ in [] },
         stopIdleCameras: @escaping @MainActor () -> Void = {},
         coverRegion: @escaping @MainActor (MKCoordinateRegion) -> Void = { _ in },
+        suspected: @escaping @MainActor () -> [SuspectedLocation] = { [] },
         rerouteNoticeSeconds: Double = NavigationView.rerouteToastSeconds,
         preview: CarPlayPreviewRoute? = nil
     ) {
@@ -78,6 +82,7 @@ final class CarPlayMapFeed {
         self.idleCameras = idleCameras
         self.stopIdleCameras = stopIdleCameras
         self.coverRegion = coverRegion
+        self.suspected = suspected
         self.voiceEnabled = voiceEnabled
         self.rerouteNoticeSeconds = rerouteNoticeSeconds
         self.preview = preview
@@ -91,6 +96,8 @@ final class CarPlayMapFeed {
         let planner = services.tripPlanner
         let locationManager = services.locationManager
         let idle = CarPlayIdleCameras(cameraStore: services.cameraStore)
+        let suspected = CarPlaySuspectedLocations.shared
+        suspected.activate()
         self.init(
             session: services.navigationController,
             location: { locationManager.currentLocation },
@@ -99,6 +106,7 @@ final class CarPlayMapFeed {
             idleCameras: { idle.cameras(near: $0) },
             stopIdleCameras: { idle.stop() },
             coverRegion: { idle.cover(visible: $0) },
+            suspected: { suspected.visible },
             preview: preview
         )
     }
@@ -148,16 +156,19 @@ final class CarPlayMapFeed {
             let route = preview?.drawing?.cameras ?? []
             var snapshot = NavigationSnapshot.idle(location: fix, cameras: combined.of(idleCameras(fix), route))
             preview?.apply(to: &snapshot)
+            snapshot.suspectedLocations = suspected()
             return snapshot
         }
         noteReroute(session.lastReroute?.date)
         let fix = location()
-        return NavigationSnapshot(
+        var snapshot = NavigationSnapshot(
             session: session,
             cameras: combined.of(idleCameras(fix), cameras()),
             voiceEnabled: voiceEnabled(),
             showsRerouteResult: showsRerouteResult
         )
+        snapshot.suspectedLocations = suspected()
+        return snapshot
     }
 
     /// Two camera lists as one, without duplicates, rebuilt only when either
