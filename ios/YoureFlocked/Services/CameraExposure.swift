@@ -211,6 +211,80 @@ enum RouteCameraCount {
         }
         return false
     }
+
+    /// A stretch of a path, as distances along it in metres from its start.
+    struct Stretch: Equatable, Sendable {
+        var start: Double
+        var end: Double
+    }
+
+    /// The stretches of `path` from which `camera` counts, in order along the
+    /// path: by the same rule and the same 2.5 m samples as `counts`, so a
+    /// camera counts exactly when it has a stretch. A directed camera's
+    /// stretch runs between the first and last samples inside its wedge; an
+    /// undirected camera's is the part of each segment within 35 m.
+    /// Stretches that touch, across a vertex for instance, are joined.
+    static func stretches(_ camera: SurveillanceCamera, path: [CLLocationCoordinate2D]) -> [Stretch] {
+        guard path.count > 1 else { return [] }
+        let latitudeMargin = radiusMeters / 110_000
+        let longitudeMargin = latitudeMargin / max(0.01, cos(camera.latitude * .pi / 180))
+        let directed = !camera.directions.isEmpty
+        var found: [Stretch] = []
+        var offset = 0.0
+        for (a, b) in zip(path, path.dropFirst()) {
+            let length = CameraExposureGeometry.distance(a, b)
+            defer { offset += length }
+            guard camera.latitude >= min(a.latitude, b.latitude) - latitudeMargin,
+                  camera.latitude <= max(a.latitude, b.latitude) + latitudeMargin,
+                  camera.longitude >= min(a.longitude, b.longitude) - longitudeMargin,
+                  camera.longitude <= max(a.longitude, b.longitude) + longitudeMargin else { continue }
+            let projection = CameraExposureGeometry.project(camera.coordinate, onto: a, b, referenceLatitude: camera.latitude)
+            guard projection.distance <= radiusMeters else { continue }
+            guard length > 0 else {
+                if !directed || camera.isInFieldOfView(from: a) { found.append(Stretch(start: offset, end: offset)) }
+                continue
+            }
+            let reach = (radiusMeters * radiusMeters - projection.distance * projection.distance).squareRoot()
+            let center = projection.fraction * length
+            let lower = max(0, center - reach), upper = min(length, center + reach)
+            guard directed else {
+                found.append(Stretch(start: offset + lower, end: offset + upper))
+                continue
+            }
+            let count = max(1, Int(((upper - lower) / sampleMeters).rounded(.up)))
+            var runStart: Double?
+            var runEnd = 0.0
+            for step in 0...count {
+                let along = lower + (upper - lower) * Double(step) / Double(count)
+                let fraction = along / length
+                let point = CLLocationCoordinate2D(latitude: a.latitude + (b.latitude - a.latitude) * fraction,
+                                                  longitude: a.longitude + (b.longitude - a.longitude) * fraction)
+                if camera.isInFieldOfView(from: point) {
+                    if runStart == nil { runStart = along }
+                    runEnd = along
+                } else if let start = runStart {
+                    found.append(Stretch(start: offset + start, end: offset + runEnd))
+                    runStart = nil
+                }
+            }
+            if let start = runStart { found.append(Stretch(start: offset + start, end: offset + runEnd)) }
+        }
+        return joined(found)
+    }
+
+    /// Sorted, with stretches that overlap or lie within one sample of each
+    /// other made one.
+    private static func joined(_ stretches: [Stretch]) -> [Stretch] {
+        var result: [Stretch] = []
+        for stretch in stretches.sorted(by: { $0.start < $1.start }) {
+            if let last = result.last, stretch.start <= last.end + sampleMeters * 1.01 {
+                result[result.count - 1].end = max(last.end, stretch.end)
+            } else {
+                result.append(stretch)
+            }
+        }
+        return result
+    }
 }
 
 struct CameraSpeechTrack {

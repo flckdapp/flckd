@@ -150,6 +150,7 @@ ios/
         NavigationMapOrientation.swift     heading-up 3D or north-up 2D while following, and where the choice is saved
         DebugDriveSimulation.swift          debug only: uniform path samples, simulated speed and clock
         CameraExposure.swift                shared route distance geometry and speech-only observability predicate
+        RouteCameraProgress.swift          the active route's cameras by the route-count rule: ahead, passed, next
         CameraPromptSelector.swift         pure camera type, clip and preference gating
         RouteSignals.swift                 optional on-device trace_attributes and signal-to-turn mapping
         PromptText.swift                   the sentence each clip says, numbers spelled out
@@ -1747,6 +1748,29 @@ not navigating. Banners, haptics, notifications and Live Activity camera fields
 retain their radius/Alert mode behavior. A planned count is a forecast: leaving
 the route, disabled speech or ending early can legitimately change actual or
 spoken totals. Exposure remains a geometric estimate, not proof of line of sight.
+
+**The active route's cameras.** What the car shows about the route being
+driven uses the route-count rule too, so it agrees with the route card and
+the route choices it was picked from. `RouteCameraTracker`, owned by
+`NavigationSessionController`, builds a `RouteCameraProgress` off the main
+actor at start and on every accepted reroute: each camera the route passes
+within 35 m of inside its view, after the camera filter, with the stretches
+of the route it can see (`RouteCameraCount.stretches`, the same samples as
+`counts`, so a camera has a stretch exactly when it counts). The cameras are
+the trip's planning set plus the camera store's, as camera speech uses; a
+fetch or a filter change is noticed on the next fix (the store's array is
+compared by buffer while unchanged) and the set is rebuilt, keeping how far
+the car has come. On each fix the controller passes the distance driven
+along the route, the figure speech uses (geometry up to the current step's
+end less Ferrostar's distance to the maneuver), and the progress moves an
+index over the cameras sorted by where their last stretch ends: a camera is
+passed once the car is beyond it, and ahead until then, including while it
+can see the car. Distance only grows, so a fix projected a few metres back
+doesn't un-pass a camera, and nothing is passed off the route, where
+Ferrostar measures from a road the car has left. The tracker publishes the
+route's cameras and those passed, and the count ahead, only when one
+changes, so screens that follow it redraw when a camera is passed, not on
+every fix.
 
 Navigation seeds exposure with the planner's corridor cameras and merges nearby
 updates without discarding the seed. Per-route DEBUG camera diagnostics use

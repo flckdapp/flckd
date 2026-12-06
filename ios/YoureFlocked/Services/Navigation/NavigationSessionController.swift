@@ -91,6 +91,9 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     /// when it asked to tell that attempt's outcome from an earlier one's.
     private(set) var startCount = 0
     private(set) var tripSummary: TripSummary?
+    /// The active route's cameras by the route-count rule, and how many the
+    /// car has passed, for CarPlay's trip estimates and the maps' markers.
+    let routeCameraProgress: RouteCameraTracker
 
     /// The voice button's state. Per-trip only; persistent master and
     /// per-prompt preferences are separate.
@@ -121,6 +124,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         self.liveActivityManager = liveActivityManager
         self.routingService = routingService
         locationAdapter = NavigationLocationAdapter(locationManager: locationManager)
+        routeCameraProgress = RouteCameraTracker(storeCameras: { cameraStore.cameras })
         super.init()
         UserDefaults.standard.register(defaults: [Self.voiceGuidanceKey: true])
         VoiceSettings.migrate()
@@ -214,6 +218,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
             currentRoute = route
             proximityEngine.setSpeechRoute(route.geometry.map(\.clLocationCoordinate2D),
                                            cameras: Array(Dictionary((routeCameras + cameraStore.cameras).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).values))
+            routeCameraProgress.setRoute(route.geometry.map(\.clLocationCoordinate2D), seed: routeCameras)
             isActive = true
             isStarting = false
             VoicePromptPlayer.shared.updateContext(voiceContext)
@@ -256,6 +261,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         if !preserveArrivalPrompt { VoicePromptPlayer.shared.cancel(.guidance) }
         core?.stopNavigation()
         proximityEngine.setSpeechRoute(nil)
+        routeCameraProgress.setRoute(nil)
         #if DEBUG
         simulatedProvider?.stopUpdating()
         simulatedProvider = nil
@@ -346,6 +352,8 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
             }
             proximityEngine.updateSpeechProgress(traveled: toManeuver - progress.distanceToNextManeuver,
                                                  onRoute: newState?.currentDeviation == .noDeviation)
+            routeCameraProgress.update(traveled: toManeuver - progress.distanceToNextManeuver,
+                                       onRoute: newState?.currentDeviation == .noDeviation)
             if completed != namesPlannedStep { planNames(route: route, from: completed) }
         }
         if let newState { speakInstruction(from: newState) }
@@ -595,6 +603,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
             currentRoute = route
             proximityEngine.setSpeechRoute(route.geometry.map(\.clLocationCoordinate2D),
                                            cameras: Array(Dictionary((routeCameras + cameraStore.cameras).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).values))
+            routeCameraProgress.setRoute(route.geometry.map(\.clLocationCoordinate2D), seed: routeCameras)
             promptSchedule.reset()
             speechRouteID = UUID()
             planNames(route: route, from: 0)
