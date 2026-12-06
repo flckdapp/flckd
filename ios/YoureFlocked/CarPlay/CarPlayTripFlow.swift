@@ -309,8 +309,6 @@ final class CarPlayTripFlow {
         let units = DistanceUnits.selected()
         let format = NavigationFormat(useMetric: units == .metric)
         let pick = choices[0]
-        let systemShowsEstimates: Bool
-        if #available(iOS 27.0, *) { systemShowsEstimates = true } else { systemShowsEstimates = false }
         let routeChoices: [CPRouteChoice] = choices.map { choice in
             let cameras = choice.cameraCount
             let context: CarPlayTripText.ChoiceContext = choice.id == 0
@@ -319,8 +317,7 @@ final class CarPlayTripFlow {
                                camerasVersusPick: choice.cameraCount - pick.cameraCount)
             let text = CarPlayTripText.choice(
                 cameras: cameras, time: format.duration(choice.timeSeconds), distance: format.distance(choice.distanceMeters),
-                road: CarPlayTripText.mainRoad(choice.plan.route.maneuvers), context: context,
-                systemShowsEstimates: systemShowsEstimates)
+                road: CarPlayTripText.mainRoad(choice.plan.route.maneuvers), context: context)
             let routeChoice: CPRouteChoice
             if #available(iOS 27.0, *) {
                 routeChoice = CPRouteChoice(summaryVariants: text.summary, additionalInformationVariants: text.additional,

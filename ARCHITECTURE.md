@@ -1477,10 +1477,13 @@ pure `CarPlayTripPhase` decides the state; the bar for each is:
   time and distance): the title is time and cameras ("19 min · 3 cameras"),
   the detail distance and main road ("12.5 mi · via Main St") for the pick
   and the comparison ("8 min faster · 3 more cameras") for an alternative,
-  and the selected line distance and road. From iOS 27 each choice carries
-  its own travel estimates, which the route list shows, so time and
-  distance leave its text; a camera `CPRouteDetail` would only repeat the
-  title and isn't used. Camera counts follow the user's camera filter as
+  and the selected line distance and road. The text is the same on every
+  iOS version: from iOS 27 each choice also carries its own travel
+  estimates, but the owner wants time and cameras in every choice's title
+  rather than left to whatever CarPlay draws from those. The title has one
+  variant, as a shorter one would drop one of its two facts; the detail and
+  selected line fall back to the distance or comparison alone. A camera
+  `CPRouteDetail` would only repeat the title and isn't used. Camera counts follow the user's camera filter as
   the phone's Cameras stat does. The selected choice is drawn by the map feed
   as map content (`CarPlayPreviewRoute`), north-up in the guidance overview
   framing the route; `selectedPreviewFor` redraws. The bar is Avoidance

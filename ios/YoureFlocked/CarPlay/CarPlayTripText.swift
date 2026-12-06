@@ -85,35 +85,33 @@ enum CarPlayTripText {
         case alternative(secondsVersusPick: Double, camerasVersusPick: Int)
     }
 
-    /// A route choice's text, longest variant first, each fact once.
+    /// A route choice's text, longest variant first, each fact once. The
+    /// same on every iOS version: the owner wants each choice's time and
+    /// cameras in its own text, not left to the estimates CarPlay may draw
+    /// for a choice from iOS 27.
     ///
     /// `CPTrip.h`: the summary is the choice's title ("Via I-280 S"), the
     /// additional information its detail ("Fastest Route"), and the
     /// selection summary what shows while it is selected, beside the trip's
-    /// own estimates (`updateEstimates`), which already give time and
-    /// distance. From iOS 27 each choice also carries its own travel
-    /// estimates, which the route list shows, so the time and distance leave
-    /// the text there (`systemShowsEstimates`).
+    /// own estimates (`updateEstimates`).
     ///
-    /// - Title: time and cameras ("19 min · 3 cameras"); cameras only when the
-    ///   system shows the time.
-    /// - Detail: distance and main road ("12.5 mi · via Main St") for the
-    ///   pick; for an alternative, how it compares ("8 min faster · 3 more
-    ///   cameras").
+    /// - Title: time and cameras ("19 min · 3 cameras", "19 min · No
+    ///   cameras"), the one variant: a shorter one would have to drop one of
+    ///   the two facts the title is for.
+    /// - Detail: distance and main road ("12.5 mi · via Main St"), then the
+    ///   distance alone, for the pick; for an alternative, how it compares
+    ///   ("8 min faster · 3 more cameras"), then the time alone.
     /// - Selected: distance and main road, never the title's facts again.
     ///
     /// - Parameters:
     ///   - cameras: cameras on the route after the user's camera filter, as
     ///     the phone's Cameras stat counts them.
     ///   - road: the road most of the route follows, if known.
-    static func choice(cameras: Int, time: String, distance: String, road: String?, context: ChoiceContext,
-                       systemShowsEstimates: Bool = false) -> ChoiceText {
+    static func choice(cameras: Int, time: String, distance: String, road: String?, context: ChoiceContext) -> ChoiceText {
         let count = cameraCount(cameras)
         let via = road.map { "via \($0)" }
-        let routeFacts = systemShowsEstimates
-            ? unique([via.map(capitalized) ?? "", ""])
-            : unique([[distance, via].compactMap { $0 }.joined(separator: " \u{00B7} "), distance])
-        let summary = systemShowsEstimates ? [count] : ["\(time) \u{00B7} \(count)", count]
+        let routeFacts = unique([[distance, via].compactMap { $0 }.joined(separator: " \u{00B7} "), distance])
+        let summary = ["\(time) \u{00B7} \(count)"]
         let additional: [String]
         switch context {
         case .pick:
@@ -123,10 +121,6 @@ enum CarPlayTripText {
             additional = unique(["\(versusTime) \u{00B7} \(cameraComparison(cameraDifference))", versusTime])
         }
         return ChoiceText(summary: summary, additional: additional, selection: routeFacts)
-    }
-
-    private static func capitalized(_ text: String) -> String {
-        text.prefix(1).uppercased() + text.dropFirst()
     }
 
     /// "4 min faster", "2 min slower", "Same time" (under half a minute).

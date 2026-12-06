@@ -65,7 +65,7 @@ final class CarPlayTripTests: XCTestCase {
     /// time and distance.
     func testThePicksTextSaysEachFactOnce() {
         let text = CarPlayTripText.choice(cameras: 3, time: "19 min", distance: "12.5 mi", road: "Test Road", context: .pick)
-        XCTAssertEqual(text.summary, ["19 min \u{00B7} 3 cameras", "3 cameras"])
+        XCTAssertEqual(text.summary, ["19 min \u{00B7} 3 cameras"])
         XCTAssertEqual(text.additional, ["12.5 mi \u{00B7} via Test Road", "12.5 mi"])
         XCTAssertEqual(text.selection, ["12.5 mi \u{00B7} via Test Road", "12.5 mi"])
         Self.assertNoFactRepeats(text)
@@ -74,28 +74,38 @@ final class CarPlayTripTests: XCTestCase {
     func testAnAlternativeIsComparedWithThePick() {
         let text = CarPlayTripText.choice(cameras: 3, time: "19 min", distance: "11 mi", road: "Test Road",
                                           context: .alternative(secondsVersusPick: -480, camerasVersusPick: 3))
-        XCTAssertEqual(text.summary, ["19 min \u{00B7} 3 cameras", "3 cameras"])
+        XCTAssertEqual(text.summary, ["19 min \u{00B7} 3 cameras"])
         XCTAssertEqual(text.additional, ["8 min faster \u{00B7} 3 more cameras", "8 min faster"])
         XCTAssertEqual(text.selection, ["11 mi \u{00B7} via Test Road", "11 mi"])
         XCTAssertFalse((text.summary + text.additional + text.selection).contains { $0.contains("Avoids") })
     }
 
-    /// From iOS 27 the route list shows each choice's own estimates, so time
-    /// and distance leave the text.
-    func testWithSystemEstimatesTimeAndDistanceLeaveTheText() {
-        let text = CarPlayTripText.choice(cameras: 0, time: "27 min", distance: "15 mi", road: "Test Road", context: .pick,
-                                          systemShowsEstimates: true)
-        XCTAssertEqual(text.summary, ["No cameras"])
-        XCTAssertEqual(text.additional, ["Via Test Road"])
-        XCTAssertEqual(text.selection, ["Via Test Road"])
-        let all = text.summary + text.additional + text.selection
-        XCTAssertFalse(all.contains { $0.contains("27 min") || $0.contains("15 mi") })
+    /// Every variant of the title keeps both its facts, time and cameras,
+    /// on every iOS version: nothing is left to the estimates CarPlay may
+    /// draw for a choice from iOS 27.
+    func testTheTitleAlwaysHasTheTimeAndTheCameras() {
+        let none = CarPlayTripText.choice(cameras: 0, time: "27 min", distance: "15 mi", road: "Test Road", context: .pick)
+        XCTAssertEqual(none.summary, ["27 min \u{00B7} No cameras"])
+        XCTAssertEqual(none.additional, ["15 mi \u{00B7} via Test Road", "15 mi"])
+        XCTAssertEqual(none.selection, ["15 mi \u{00B7} via Test Road", "15 mi"])
+        let long = CarPlayTripText.choice(cameras: 12, time: "1h 5m", distance: "71 mi", road: nil,
+                                          context: .alternative(secondsVersusPick: 300, camerasVersusPick: -4))
+        XCTAssertEqual(long.summary, ["1h 5m \u{00B7} 12 cameras"])
+        XCTAssertEqual(long.additional, ["5 min slower \u{00B7} 4 fewer cameras", "5 min slower"])
+        for text in [none, long] {
+            XCTAssertTrue(text.summary.allSatisfy { $0.contains("min") || $0.contains("h ") }, "time in every title variant")
+            XCTAssertTrue(text.summary.allSatisfy { $0.contains("camera") }, "cameras in every title variant")
+            XCTAssertLessThanOrEqual(text.summary.map(\.count).max() ?? 0, 24, "short: one line in the route list")
+            for variants in [text.additional, text.selection] {
+                XCTAssertEqual(variants, variants.sorted { $0.count > $1.count }, "shorter variants last")
+            }
+        }
     }
 
     func testNoRoadLeavesTheDistanceAlone() {
         let text = CarPlayTripText.choice(cameras: 1, time: "5 min", distance: "1.2 mi", road: nil, context: .pick)
         XCTAssertEqual(text.additional, ["1.2 mi"])
-        XCTAssertEqual(text.summary, ["5 min \u{00B7} 1 camera", "1 camera"])
+        XCTAssertEqual(text.summary, ["5 min \u{00B7} 1 camera"])
     }
 
     /// The title's facts (time, cameras) never reappear in the detail or the
