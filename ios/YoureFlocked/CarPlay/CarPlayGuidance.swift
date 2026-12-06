@@ -375,6 +375,24 @@ enum CarPlayGuidance {
         EstimateKey(distance: displayDistance(distance, units: units), minutes: Int((tripSeconds(seconds) / 60).rounded()))
     }
 
+    /// The trip estimates' camera detail (iOS 27 `CPRouteDetail`): the
+    /// cameras still ahead on the route by the route-count rule, as the
+    /// route card and route choices count them. "3 cameras", "1 camera",
+    /// "No cameras"; nil until the route's cameras are known.
+    struct CameraDetail: Equatable {
+        /// The camera type icon the app uses elsewhere.
+        static let symbolName = "video.fill"
+        var count: Int
+        var text: String { CarPlayTripText.cameraCount(count) }
+        /// Tinted (system red) while any camera is ahead; the label colour
+        /// with none.
+        var tinted: Bool { count > 0 }
+    }
+
+    static func cameraDetail(camerasAhead: Int?) -> CameraDetail? {
+        camerasAhead.map { CameraDetail(count: max(0, $0)) }
+    }
+
     static func stepKey(distance: Double, seconds: Double, units: DistanceUnits) -> EstimateKey {
         EstimateKey(distance: displayDistance(distance, units: units), minutes: Int((clean(seconds) / 60).rounded()))
     }

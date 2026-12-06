@@ -306,6 +306,31 @@ final class CarPlayGuidanceTests: XCTestCase {
         XCTAssertEqual(near, CarPlayGuidance.stepKey(distance: 119, seconds: 9, units: .imperial))
     }
 
+    /// The trip estimates' camera detail: the cameras left on the route,
+    /// in the route choices' words, nothing until they are known.
+    func testTheCameraDetailCountsTheCamerasLeft() throws {
+        XCTAssertNil(CarPlayGuidance.cameraDetail(camerasAhead: nil))
+        XCTAssertEqual(CarPlayGuidance.cameraDetail(camerasAhead: 3)?.text, "3 cameras")
+        XCTAssertEqual(CarPlayGuidance.cameraDetail(camerasAhead: 1)?.text, "1 camera")
+        let none = try XCTUnwrap(CarPlayGuidance.cameraDetail(camerasAhead: 0))
+        XCTAssertEqual(none.text, "No cameras")
+        XCTAssertFalse(none.tinted)
+        XCTAssertTrue(try XCTUnwrap(CarPlayGuidance.cameraDetail(camerasAhead: 2)).tinted)
+        XCTAssertNotEqual(CarPlayGuidance.cameraDetail(camerasAhead: 2), CarPlayGuidance.cameraDetail(camerasAhead: 1),
+                          "a passed camera sends the estimates again")
+        XCTAssertNotNil(UIImage(systemName: CarPlayGuidance.CameraDetail.symbolName))
+    }
+
+    @available(iOS 27.0, *)
+    func testTheCameraDetailIsACustomRouteDetail() {
+        let detail = CPRouteDetail(symbolName: CarPlayGuidance.CameraDetail.symbolName, value: "3 cameras")
+        detail.symbolTintColor = .systemRed
+        let estimates = CPTravelEstimates(distanceRemaining: Measurement(value: 5, unit: UnitLength.miles),
+                                          distanceRemainingToDisplay: Measurement(value: 5, unit: UnitLength.miles),
+                                          timeRemaining: 600, routeDetails: [detail])
+        XCTAssertEqual(estimates.routeDetails.count, 1)
+    }
+
     // MARK: - Appearance
 
     func testGuidanceColoursFollowTheCar() {

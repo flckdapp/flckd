@@ -1231,6 +1231,17 @@ The patterns are other apps', named where they come from:
   Activity's turn distance only updates with a banner. Without that rule the
   car's card counted down while the Live Activity held its last distance
   (`DashboardTurnDistanceTests`).
+- From iOS 27 the trip estimates also carry the cameras left on the route
+  (`RouteCameraTracker`, the route card's rule): a custom `CPRouteDetail`
+  with the app's camera symbol (`video.fill`) and "3 cameras", "1 camera" or
+  "No cameras", the symbol tinted system red while any are ahead (the header
+  asks for a dynamic colour; without one the label colour is used). It goes
+  only with the trip estimates, not a maneuver's, and is sent again when the
+  count changes as well as when the time or distance shown does; until the
+  route's cameras are known the estimates carry no detail. `CPRouteDetail.h`
+  says the system may show custom details in fewer places than its own kinds
+  and chooses what fits, so where it appears is CarPlay's layout. iOS 26 is
+  unchanged.
 - Reroute: `pauseTrip(for: .rerouting)` while Ferrostar reroutes, then
   `resumeTrip(updatedRouteSegments:currentSegment:rerouteReason:)` with the
   new route's maneuvers (iOS 26.4 and later; `resumeTrip(updatedRouteInformation:)`

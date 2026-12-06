@@ -73,6 +73,7 @@ final class CarPlayGuidanceSession {
     private var shown: Shown?
     private var stepKey: CarPlayGuidance.EstimateKey?
     private var tripKey: CarPlayGuidance.EstimateKey?
+    private var tripCameras: CarPlayGuidance.CameraDetail?
     private var roadName: String?
     private var maneuverState: CPManeuverState?
     private var paused = false
@@ -98,6 +99,8 @@ final class CarPlayGuidanceSession {
         var state: NavigationState?
         var destination: NavigationSessionController.Destination?
         var voiceMode: TripVoiceMode
+        /// Read here so the trip estimates follow it (`RouteCameraTracker`).
+        var camerasAhead: Int?
     }
 
     init(
@@ -191,7 +194,8 @@ final class CarPlayGuidanceSession {
             route: route,
             state: state,
             destination: session.destination,
-            voiceMode: session.voiceMode
+            voiceMode: session.voiceMode,
+            camerasAhead: session.routeCameraProgress.camerasAhead
         )
     }
 
@@ -224,7 +228,7 @@ final class CarPlayGuidanceSession {
                 if let state = inputs.state {
                     let completed = completedSteps(state: state)
                     updateCard(state: state, completed: completed)
-                    updateEstimates(state: state, completed: completed)
+                    updateEstimates(state: state, completed: completed, camerasAhead: inputs.camerasAhead)
                 }
             case .finish:
                 navigation?.finishTrip()
@@ -289,6 +293,7 @@ final class CarPlayGuidanceSession {
         shown = nil
         stepKey = nil
         tripKey = nil
+        tripCameras = nil
         roadName = nil
         maneuverState = nil
         paused = false
@@ -549,21 +554,35 @@ final class CarPlayGuidanceSession {
                                  timeRemaining: CarPlayGuidance.clean(seconds))
     }
 
-    private func tripEstimates(distance: Double, seconds: Double, units: DistanceUnits) -> CPTravelEstimates {
+    /// From iOS 27 the trip estimates carry the cameras left on the route
+    /// as a custom route detail (`CPRouteDetail.h`: shown with the estimates
+    /// during navigation, where the system finds room for it).
+    private func tripEstimates(distance: Double, seconds: Double, units: DistanceUnits,
+                               cameras: CarPlayGuidance.CameraDetail? = nil) -> CPTravelEstimates {
         let exact = Measurement(value: CarPlayGuidance.clean(distance), unit: UnitLength.meters)
         let shown = CarPlayGuidance.displayDistance(distance, units: units)
+        if #available(iOS 27.0, *), let cameras {
+            let detail = CPRouteDetail(symbolName: CarPlayGuidance.CameraDetail.symbolName, value: cameras.text)
+            // CPRouteDetail.h: a dynamic colour, or the label colour.
+            if cameras.tinted { detail.symbolTintColor = .systemRed }
+            return CPTravelEstimates(distanceRemaining: exact.converted(to: shown.unit), distanceRemainingToDisplay: shown,
+                                     timeRemaining: CarPlayGuidance.tripSeconds(seconds), routeDetails: [detail])
+        }
         return CPTravelEstimates(distanceRemaining: exact.converted(to: shown.unit), distanceRemainingToDisplay: shown,
                                  timeRemaining: CarPlayGuidance.tripSeconds(seconds))
     }
 
-    private func updateEstimates(state: NavigationState, completed: Int?) {
+    private func updateEstimates(state: NavigationState, completed: Int?, camerasAhead: Int?) {
         guard let navigation, let trip, let progress = state.currentProgress else { return }
         let units = DistanceUnits.selected()
         let newTrip = CarPlayGuidance.tripKey(distance: progress.distanceRemaining, seconds: progress.durationRemaining, units: units)
-        if newTrip != tripKey {
+        let cameras = CarPlayGuidance.cameraDetail(camerasAhead: camerasAhead)
+        if newTrip != tripKey || cameras != tripCameras {
             tripKey = newTrip
+            tripCameras = cameras
             mapTemplate.updateEstimates(tripEstimates(distance: progress.distanceRemaining,
-                                                      seconds: progress.durationRemaining, units: units), for: trip)
+                                                      seconds: progress.durationRemaining, units: units,
+                                                      cameras: cameras), for: trip)
         }
         // Sent to the maneuver `updateCard` put on the card for this state,
         // never to whatever the card held before.
@@ -647,6 +666,7 @@ final class CarPlayGuidanceSession {
         shown = nil
         stepKey = nil
         tripKey = nil
+        tripCameras = nil
         Self.log.info("carplay guidance resumed: \(self.planned.count) maneuvers")
     }
 }
