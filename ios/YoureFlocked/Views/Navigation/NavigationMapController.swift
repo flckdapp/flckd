@@ -311,7 +311,7 @@ import UIKit
     var mapViewFrame: CGRect { map.frame }
 
     /// The level the route line and its casing are drawn at.
-    static let routeOverlayLevel = MKOverlayLevel.aboveLabels
+    static let routeOverlayLevel = MKOverlayLevel.aboveRoads
 
     /// How many route polylines (line and casing) are on the map at each level.
     var routeOverlayCounts: (aboveLabels: Int, aboveRoads: Int) {
@@ -657,10 +657,8 @@ import UIKit
             if geometry.count > 1 {
                 let casing = MKPolyline(coordinates: geometry, count: geometry.count)
                 casing.title = "route-casing"
-                // Above labels: at MapKit's default level, road names, shields
-                // and one-way arrows are drawn over the line, and a cross
-                // street's name usually sits just past the corner, so the turn
-                // looked unpainted. Annotations still draw above both levels.
+                // Above roads, below labels, so street names stay readable
+                // over the line. Annotations draw above both levels.
                 map.addOverlay(casing, level: Self.routeOverlayLevel)
                 map.addOverlay(MKPolyline(coordinates: geometry, count: geometry.count), level: Self.routeOverlayLevel)
             }

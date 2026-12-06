@@ -2,11 +2,9 @@ import MapKit
 import XCTest
 @testable import YoureFlocked
 
-/// The route line must be drawn above MapKit's labels. At the default level
-/// (above roads) the map draws road names, shields and one-way arrows over
-/// it, and a cross street's name usually sits just past the corner, so the
-/// line reached the intersection and only reappeared farther along the new
-/// street. The route's geometry was whole; only the drawing hid part of it.
+/// The route line is drawn at MapKit's above-roads level, below labels, so
+/// street names stay readable over it, and it stays one whole line through
+/// a turn and a step advance.
 @MainActor
 final class NavigationMapRouteLineTests: XCTestCase {
 
@@ -32,25 +30,24 @@ final class NavigationMapRouteLineTests: XCTestCase {
     }
 
     /// Approaching the corner, then just past it once the step advances, the
-    /// line and its casing stay above labels; nothing is left at the level
-    /// MapKit draws labels over. Ending guidance removes them.
-    func testRouteLineIsDrawnAboveLabelsThroughATurn() {
+    /// line and its casing stay below labels. Ending guidance removes them.
+    func testRouteLineIsDrawnBelowLabelsThroughATurn() {
         let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
         defer { controller.stop() }
         controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
-        XCTAssertEqual(NavigationMapController.routeOverlayLevel, .aboveLabels)
+        XCTAssertEqual(NavigationMapController.routeOverlayLevel, .aboveRoads)
 
         // Ferrostar's remaining steps, joined: the corner appears twice.
         let approaching = CLLocationCoordinate2D(latitude: 0.0017, longitude: 0.001)
         controller.update(guided(approach + turn, car: approaching))
-        XCTAssertEqual(controller.routeOverlayCounts.aboveLabels, 2)
-        XCTAssertEqual(controller.routeOverlayCounts.aboveRoads, 0)
+        XCTAssertEqual(controller.routeOverlayCounts.aboveLabels, 0)
+        XCTAssertEqual(controller.routeOverlayCounts.aboveRoads, 2)
 
         // The step advanced: the remaining route now starts at the corner.
         let pastCorner = CLLocationCoordinate2D(latitude: 0.002, longitude: 0.0009)
         controller.update(guided(turn, car: pastCorner))
-        XCTAssertEqual(controller.routeOverlayCounts.aboveLabels, 2)
-        XCTAssertEqual(controller.routeOverlayCounts.aboveRoads, 0)
+        XCTAssertEqual(controller.routeOverlayCounts.aboveLabels, 0)
+        XCTAssertEqual(controller.routeOverlayCounts.aboveRoads, 2)
 
         controller.update(.idle(location: CLLocation(latitude: pastCorner.latitude, longitude: pastCorner.longitude)))
         XCTAssertEqual(controller.routeOverlayCounts.aboveLabels, 0)
@@ -58,14 +55,14 @@ final class NavigationMapRouteLineTests: XCTestCase {
     }
 
     /// A trip preview's route (CarPlay) goes through the same path.
-    func testPreviewRouteIsDrawnAboveLabels() {
+    func testPreviewRouteIsDrawnBelowLabels() {
         let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false, camerasInView: true))
         defer { controller.stop() }
         controller.view.frame = CGRect(x: 0, y: 0, width: 800, height: 480)
         var preview = NavigationSnapshot.idle(location: nil)
         preview.remainingGeometry = approach + turn.dropFirst()
         controller.update(preview)
-        XCTAssertEqual(controller.routeOverlayCounts.aboveLabels, 2)
-        XCTAssertEqual(controller.routeOverlayCounts.aboveRoads, 0)
+        XCTAssertEqual(controller.routeOverlayCounts.aboveLabels, 0)
+        XCTAssertEqual(controller.routeOverlayCounts.aboveRoads, 2)
     }
 }
