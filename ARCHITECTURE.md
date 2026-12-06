@@ -489,11 +489,28 @@ The flow, start to finish:
    Ferrostar has no call to reroute on demand, so the controller asks the
    core for routes as its deviation handling does
    (`getRoutes(initialLocation:waypoints:)`, from the snapped position to
-   the remaining waypoints, which also keeps Ferrostar from starting a
-   reroute of its own meanwhile) and accepts them through the same path:
-   chime, Live Activity spinner, "new route" prompt, reroute count. A
-   reroute already in flight may have read the old level, so a change
-   during one waits for it and then replans; one request runs at a time.
+   the remaining waypoints) and accepts them through the same path: chime,
+   Live Activity spinner, "new route" prompt, reroute count.
+
+   One reroute runs at a time. A reroute already in flight may have read
+   the old level, so a change during one waits for it and then replans.
+   While the controller's request runs, `correctiveAction` answers
+   `.doNothing`: Ferrostar's own guard (`routeRequestInFlight`) is set only
+   once the request is under way off the main actor, and a location update
+   in that gap could otherwise start a second reroute, accepted twice. Each
+   request carries a token, and a result that isn't from the request in
+   flight is dropped. A level is only taken when the trip will replan at
+   it, at once or after the reroute in flight, so the car's tick never shows
+   a level the trip isn't using. If the new level finds the route the car
+   is already on (every point within 15 m of it and the same length as
+   what remains), nothing restarts and no new route is announced or
+   counted; the level stays for later reroutes.
+
+   Every trip start and end takes a new token, and the route provider's
+   reports carry the token of the trip that asked for them. The provider
+   keeps planning after End, so a report from an earlier trip is dropped
+   rather than marking the idle controller, or the next trip, as rerouted
+   or failed.
 5. On `.complete` the controller builds the trip summary, shows the arrival
     card, lets the final arrival utterance finish, and tears the session down: Live Activity turn cleared, location
    manager back to its idle distance filter and auto-pause, engine

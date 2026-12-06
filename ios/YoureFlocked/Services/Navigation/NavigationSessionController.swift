@@ -72,7 +72,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     @ObservationIgnored private var startedAt: Date?
     @ObservationIgnored private var statsAtStart: ProximityAlertEngine.TripStats?
     @ObservationIgnored private var plannedDistanceMeters: Double = 0
-    @ObservationIgnored private var rerouteCount = 0
+    @ObservationIgnored private(set) var rerouteCount = 0
     @ObservationIgnored private var routeCameras: [SurveillanceCamera] = []
     @ObservationIgnored private var promptSchedule = GuidancePromptSchedule()
     @ObservationIgnored private var routeSignals = RouteSignals()
@@ -85,9 +85,18 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     /// What this trip's reroutes plan at; read by the route provider.
     @ObservationIgnored private var rerouteAvoidance = RerouteAvoidance(RoutePlanOptions.defaultAvoidanceLevel)
     @ObservationIgnored private var avoidanceTask: Task<Void, Never>?
-    /// A level change arrived while a reroute was in flight; it replans
-    /// when that one ends.
+    /// A level was picked and the trip hasn't replanned at it yet: it waits
+    /// for a reroute in flight to end, or for a position to plan from.
     @ObservationIgnored private var avoidanceReroutePending = false
+    /// The avoidance reroute in flight, if any. While set, Ferrostar starts
+    /// no reroute of its own and any route not from this request is dropped.
+    @ObservationIgnored private var avoidanceRequest: UUID?
+    /// That request's planning numbers, shown only if its route is taken.
+    @ObservationIgnored private var avoidanceStats: RoutePlanStats?
+    /// New for every trip start and end. A route provider's report carries
+    /// the token of the trip that asked, and one from an earlier trip is
+    /// dropped: the provider keeps planning after the trip ends.
+    @ObservationIgnored private var tripToken = UUID()
 
     private(set) var isActive = false
     private(set) var isStarting = false
@@ -126,8 +135,10 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     /// never guidance, scheduling, simulation or playback.
     var debugNavigationResponse: Data?
     /// Tests stand in for the on-device route provider, which needs the
-    /// engine's tiles; the provider gets the trip's reroute level.
-    var debugRouteProvider: ((RerouteAvoidance) -> any CustomRouteProvider)?
+    /// engine's tiles; the provider gets the trip's reroute level and the
+    /// report callback the on-device one would.
+    var debugRouteProvider: ((RerouteAvoidance, @escaping @Sendable (Result<RoutePlanStats, Error>) -> Void)
+        -> any CustomRouteProvider)?
     @ObservationIgnored private var simulatedProvider: DebugDriveLocationProvider?
     #endif
 
@@ -164,6 +175,8 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         guard !isActive, !isStarting else { return }
         isStarting = true
         startCount += 1
+        tripToken = UUID()
+        let trip = tripToken
         RoutingCue.shared.reset()
         VoicePromptPlayer.shared.updateContext(voiceContext)
         startError = nil
@@ -189,6 +202,9 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
                 throw NavigationError.noRouteInResponse
             }
 
+            let planned: @Sendable (Result<RoutePlanStats, Error>) -> Void = { [weak self] result in
+                Task { @MainActor in self?.recordPlan(result, trip: trip) }
+            }
             var provider: any CustomRouteProvider = FlckdRouteProvider(
                 routing: routingService,
                 options: options,
@@ -196,12 +212,10 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
                 cameras: { [weak self] bounds in
                     await self?.cameras(in: bounds) ?? []
                 },
-                planned: { [weak self] result in
-                    Task { @MainActor in self?.recordPlan(result) }
-                }
+                planned: planned
             )
             #if DEBUG
-            if let debugRouteProvider { provider = debugRouteProvider(avoidance) }
+            if let debugRouteProvider { provider = debugRouteProvider(avoidance, planned) }
             #endif
 
             let locationProvider: LocationProviding
@@ -283,6 +297,9 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         avoidanceTask?.cancel()
         avoidanceTask = nil
         avoidanceReroutePending = false
+        avoidanceRequest = nil
+        avoidanceStats = nil
+        tripToken = UUID()
         signalGeneration = UUID()
         routeSignals = RouteSignals()
         promptSchedule.reset()
@@ -352,48 +369,111 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     /// level now, as a reroute: same provider, chime, "new route" prompt and
     /// reroute count. Every later reroute plans at it too. Nothing happens
     /// if the trip already routes at `level`.
+    ///
+    /// The level is taken only when the trip will replan at it: at once, or
+    /// after a reroute already in flight (which may have read the old
+    /// level). With neither, it isn't taken, so the car's tick stays on the
+    /// level the trip uses.
     func setAvoidanceLevel(_ level: AvoidanceLevel) {
-        guard isActive, level != avoidanceLevel else { return }
+        guard isActive, level != avoidanceLevel, isRerouting || avoidanceOrigin != nil else { return }
         UserDefaults.standard.set(level.rawValue, forKey: RoutePlanOptions.avoidanceLevelKey)
         avoidanceLevel = level
         rerouteAvoidance.set(level)
-        rerouteForAvoidance()
+        avoidanceReroutePending = true
+        runPendingAvoidanceReroute()
+    }
+
+    /// Where an avoidance reroute plans from and to: the snapped position
+    /// and the remaining waypoints, as Ferrostar's own reroutes use.
+    private var avoidanceOrigin: (location: UserLocation, waypoints: [Waypoint])? {
+        guard let location = state?.preferredUserLocation,
+              let waypoints = state?.remainingWaypoints, !waypoints.isEmpty else { return nil }
+        return (location, waypoints)
     }
 
     /// Ferrostar has no call to reroute on demand, so this asks the core for
     /// routes the way its own deviation handling does
-    /// (`getRoutes(initialLocation:waypoints:)`, which also keeps Ferrostar
-    /// from starting a reroute of its own meanwhile) and hands them to the
-    /// same acceptance path. A reroute already in flight finishes first, as
-    /// it may have read the old level; this one follows it. One request runs
-    /// at a time, so a second change during it replans once more after.
-    private func rerouteForAvoidance() {
-        guard isActive, let core else { return }
-        // Ferrostar's own reroutes come through `correctiveAction`, which
-        // sets this flag before they start, and its outcome clears it.
-        guard !isRerouting else {
-            avoidanceReroutePending = true
-            return
-        }
-        guard let location = state?.preferredUserLocation,
-              let waypoints = state?.remainingWaypoints, !waypoints.isEmpty else { return }
+    /// (`getRoutes(initialLocation:waypoints:)`) and hands them to the same
+    /// acceptance path. One reroute runs at a time: this waits for one in
+    /// flight, and while this one runs `correctiveAction` keeps Ferrostar
+    /// from starting its own. Ferrostar's own guard (`routeRequestInFlight`)
+    /// isn't enough: it is set only once the request is under way off the
+    /// main actor, and a location update can ask for a reroute before that.
+    private func runPendingAvoidanceReroute() {
+        guard avoidanceReroutePending, isActive, let core, !isRerouting, avoidanceRequest == nil,
+              let origin = avoidanceOrigin else { return }
+        avoidanceReroutePending = false
+        let request = UUID()
+        avoidanceRequest = request
+        avoidanceStats = nil
         let coreID = ObjectIdentifier(core)
         rerouteCause = .avoidanceChanged
         setRerouting(true)
         rerouteFailed = false
         avoidanceTask = Task { [weak self] in
+            let result: Result<[Route], Error>
             do {
-                let routes = try await core.getRoutes(initialLocation: location, waypoints: waypoints)
-                guard !Task.isCancelled else { return }
-                self?.acceptReroute(routes, from: coreID)
+                result = .success(try await core.getRoutes(initialLocation: origin.location, waypoints: origin.waypoints))
             } catch {
-                guard !Task.isCancelled, let self else { return }
-                // The on-device provider has already said so through
-                // `recordPlan`; a provider that didn't is covered here.
-                // Guidance carries on along the old route.
-                Self.log.error("avoidance reroute failed: \(error.localizedDescription, privacy: .public)")
-                self.rerouteFailed = true
-                self.setRerouting(false)
+                result = .failure(error)
+            }
+            guard !Task.isCancelled else { return }
+            self?.finishAvoidanceReroute(result, request: request, from: coreID)
+        }
+    }
+
+    private func finishAvoidanceReroute(_ result: Result<[Route], Error>, request: UUID, from coreID: ObjectIdentifier) {
+        guard request == avoidanceRequest else { return }
+        let stats = avoidanceStats
+        avoidanceStats = nil
+        switch result {
+        case let .success(routes):
+            if let route = routes.first, let current = currentRoute,
+               Self.followsSameRoad(route, as: current, remaining: state?.currentProgress?.distanceRemaining) {
+                // The new level changes nothing here: keep the route, with
+                // no new route announced or counted. The level stays for
+                // later reroutes.
+                avoidanceRequest = nil
+                RoutingCue.shared.routeFound()
+                setRerouting(false)
+                return
+            }
+            if let stats, !routes.isEmpty {
+                lastReroute = RerouteInfo(avoidedCount: stats.avoidedCount, totalCount: stats.totalCount, date: stats.date)
+            }
+            acceptReroute(routes, from: coreID, request: request)
+        case let .failure(error):
+            // Guidance carries on along the old route.
+            Self.log.error("avoidance reroute failed: \(error.localizedDescription, privacy: .public)")
+            avoidanceRequest = nil
+            rerouteFailed = true
+            setRerouting(false)
+        }
+    }
+
+    /// Whether `route`, planned from where the car is, follows the rest of
+    /// `current`: every point within `tolerance` metres of it, and as long as
+    /// what remains of it (within 3% or 30 m, whichever is more), so it
+    /// neither leaves the road nor cuts a corner off it.
+    nonisolated static func followsSameRoad(_ route: Route, as current: Route, remaining: Double?,
+                                            tolerance: Double = 15) -> Bool {
+        let remaining = remaining ?? current.distance
+        guard abs(route.distance - remaining) <= max(30, remaining * 0.03),
+              let origin = current.geometry.first, current.geometry.count > 1 else { return false }
+        let metresPerDegree = 111_320.0
+        let scale = cos(origin.lat * .pi / 180)
+        func flat(_ point: GeographicCoordinate) -> (x: Double, y: Double) {
+            ((point.lng - origin.lng) * metresPerDegree * scale, (point.lat - origin.lat) * metresPerDegree)
+        }
+        let line = current.geometry.map(flat)
+        return route.geometry.allSatisfy { coordinate in
+            let p = flat(coordinate)
+            return zip(line, line.dropFirst()).contains { a, b in
+                let dx = b.x - a.x, dy = b.y - a.y
+                let length = dx * dx + dy * dy
+                let t = length > 0 ? max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / length)) : 0
+                let ex = p.x - (a.x + t * dx), ey = p.y - (a.y + t * dy)
+                return ex * ex + ey * ey <= tolerance * tolerance
             }
         }
     }
@@ -435,6 +515,8 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
 
     private func apply(_ newState: NavigationState?) {
         state = newState
+        // A picked level that had no position to plan from yet.
+        if avoidanceReroutePending { runPendingAvoidanceReroute() }
         if let progress = newState?.currentProgress, let route = currentRoute,
            let steps = newState?.remainingSteps {
             let completed = max(0, route.steps.count - steps.count)
@@ -611,7 +693,15 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         return Array(byID.values)
     }
 
-    private func recordPlan(_ result: Result<RoutePlanStats, Error>) {
+    private func recordPlan(_ result: Result<RoutePlanStats, Error>, trip: UUID) {
+        // A trip that has ended, or been replaced, takes no reports.
+        guard trip == tripToken else { return }
+        if avoidanceRequest != nil {
+            // The avoidance reroute's own outcome reports it; the numbers
+            // wait to see whether its route is taken.
+            if case let .success(stats) = result { avoidanceStats = stats }
+            return
+        }
         switch result {
         case let .success(stats):
             lastReroute = RerouteInfo(
@@ -642,9 +732,8 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         let liveActivityManager = liveActivityManager
         Task { await liveActivityManager.setNavigationRerouting(rerouting) }
         if !rerouting, avoidanceReroutePending {
-            avoidanceReroutePending = false
             // After the route just accepted (or kept) is mirrored.
-            Task { @MainActor [weak self] in self?.rerouteForAvoidance() }
+            Task { @MainActor [weak self] in self?.runPendingAvoidanceReroute() }
         }
     }
 
@@ -668,6 +757,9 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
             )
             if distance <= Self.arrivalRadiusMeters { return .doNothing }
         }
+        // One reroute at a time. An avoidance reroute replans from here
+        // anyway, and Ferrostar asks again on a later update.
+        if isRerouting || avoidanceRequest != nil { return .doNothing }
         rerouteCause = .leftRoute
         setRerouting(true)
         rerouteFailed = false
@@ -684,7 +776,13 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         }
     }
 
-    private func acceptReroute(_ routes: [Route], from coreID: ObjectIdentifier) {
+    /// `request` is the avoidance reroute the routes answer, or nil for
+    /// Ferrostar's own. A result that isn't from the request in flight (or,
+    /// for Ferrostar's, arrives while one is) is dropped and leaves the
+    /// rerouting state to that request.
+    private func acceptReroute(_ routes: [Route], from coreID: ObjectIdentifier, request: UUID? = nil) {
+        guard request == avoidanceRequest else { return }
+        avoidanceRequest = nil
         defer { setRerouting(false) }
         guard isActive, let core, ObjectIdentifier(core) == coreID, let route = routes.first else { return }
         do {
