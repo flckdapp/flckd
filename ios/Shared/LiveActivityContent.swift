@@ -10,6 +10,9 @@ struct CameraActivityFields: Equatable, Sendable {
     var nearestCameraBearing: Double = 0
     var nearestCameraType: String = ""
     var isTracking: Bool = true
+    /// The radius `nearbyCameraCount` counts within, in metres; nil until
+    /// the camera path has said.
+    var alertRadiusMeters: Double?
 }
 
 /// The navigation half. Absent, rather than zeroed, when no trip is running.
@@ -46,7 +49,8 @@ enum LiveActivityContent {
             distanceToNextTurnMeters: navigation?.distanceToNextTurnMeters,
             eta: navigation?.eta,
             isRerouting: navigation.map(\.isRerouting),
-            distanceUnits: units
+            distanceUnits: units,
+            alertRadiusMeters: camera.alertRadiusMeters
         )
     }
 }

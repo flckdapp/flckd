@@ -1655,8 +1655,13 @@ with its distance and the arrival time (or "Scanning"/"Paused" without a
 trip). Cameras come first because CarPlay already shows the turn itself
 on the Dashboard. It draws the nearest camera as the phone map's marker
 and the turn arrow in the app's teal, on the app's navy. CarPlay turns off
-buttons in it, so it has none. The
-payload is unchanged. Where CarPlay places the card, and any guidance
+buttons in it, so it has none. With no camera in range every layout that
+said so (this one's "No cameras", the lock screen's and the navigating
+camera row's "No cameras in range") names the alert radius instead, "None
+within 650 ft", from an optional `alertRadiusMeters` in the payload, which
+the proximity engine sends with each camera update (the radius it counted
+within) and the manager sets when it requests an activity. A payload from
+an older build has no radius and keeps the old words.  CarPlay places the card, and any guidance
 banner it draws over it, are CarPlay's layout, not the app's.
 
 The two turn distances on the Dashboard, CarPlay's maneuver card and this

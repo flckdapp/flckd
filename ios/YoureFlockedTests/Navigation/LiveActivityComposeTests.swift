@@ -25,6 +25,44 @@ final class LiveActivityComposeTests: XCTestCase {
 
     // MARK: - Composition
 
+    /// The radius goes into the payload, so the card can say how close
+    /// "none" is, in the payload's units.
+    func testCompositionCarriesTheAlertRadiusAndTheCardNamesIt() {
+        var clear = CameraActivityFields(isTracking: true)
+        XCTAssertNil(LiveActivityContent.compose(camera: clear, navigation: nil).alertRadiusMeters)
+        clear.alertRadiusMeters = 200
+        let imperial = LiveActivityContent.compose(camera: clear, navigation: navigation, units: .imperial)
+        XCTAssertEqual(imperial.alertRadiusMeters, 200)
+        XCTAssertEqual(imperial.noCamerasText(otherwise: "No cameras"), "None within 650 ft")
+        let metric = LiveActivityContent.compose(camera: clear, navigation: nil, units: .metric)
+        XCTAssertEqual(metric.noCamerasText(otherwise: "No cameras"), "None within 200 m")
+        var older = metric
+        older.alertRadiusMeters = nil
+        XCTAssertEqual(older.noCamerasText(otherwise: "No cameras in range"), "No cameras in range",
+                       "a payload without the radius keeps the old wording")
+    }
+
+    /// Rounded as Settings' Alert Radius slider labels it.
+    func testTheRadiusIsRoundedLikeTheSlider() {
+        XCTAssertEqual(CameraStatusText.radius(200, units: .imperial), "650 ft")
+        XCTAssertEqual(CameraStatusText.radius(150 * 0.3048, units: .imperial), "150 ft")
+        XCTAssertEqual(CameraStatusText.radius(1_650 * 0.3048, units: .imperial), "1,650 ft")
+        XCTAssertEqual(CameraStatusText.radius(5, units: .imperial), "50 ft")
+        XCTAssertEqual(CameraStatusText.radius(2_000, units: .imperial), "1.2 mi")
+        XCTAssertEqual(CameraStatusText.radius(200, units: .metric), "200 m")
+        XCTAssertEqual(CameraStatusText.radius(212, units: .metric), "200 m")
+        XCTAssertEqual(CameraStatusText.radius(5, units: .metric), "25 m")
+        XCTAssertEqual(CameraStatusText.radius(1_500, units: .metric), "1.5 km")
+        XCTAssertNil(CameraStatusText.radius(0, units: .metric))
+        XCTAssertNil(CameraStatusText.radius(.nan, units: .imperial))
+        XCTAssertNil(CameraStatusText.radius(nil, units: .imperial))
+        for step in DistanceSetting.alertRadius.scale(for: .imperial).steps {
+            XCTAssertEqual(CameraStatusText.radius(step.stored, units: .imperial), step.label)
+        }
+        XCTAssertEqual(CameraStatusText.nearby(1), "1 camera nearby")
+        XCTAssertEqual(CameraStatusText.nearby(3), "3 cameras nearby")
+    }
+
     func testCompositionCarriesUnitsWithAndWithoutNavigation() {
         for units in DistanceUnits.allCases {
             for fields in [nil, navigation] {

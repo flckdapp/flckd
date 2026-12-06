@@ -44,12 +44,23 @@ struct SurveillanceActivityAttributes: ActivityAttributes {
         var isRerouting: Bool?
         /// Optional for payloads from older builds; absent means imperial.
         var distanceUnits: DistanceUnits?
+        /// The alert radius the camera count is measured within, in metres,
+        /// so "none" can say how close: "None within 650 ft". Optional for
+        /// payloads from older builds, which keep the old wording.
+        var alertRadiusMeters: Double?
     }
 }
 
 extension SurveillanceActivityAttributes.ContentState {
 
     var resolvedDistanceUnits: DistanceUnits { distanceUnits ?? .imperial }
+
+    /// What a layout says with no camera in range: the radius when the
+    /// payload carries it ("None within 650 ft"), else that layout's old
+    /// wording, for a payload from an older build.
+    func noCamerasText(otherwise fallback: String) -> String {
+        CameraStatusText.noneWithin(alertRadiusMeters, units: resolvedDistanceUnits) ?? fallback
+    }
 
     /// True when there is a turn to draw.
     ///

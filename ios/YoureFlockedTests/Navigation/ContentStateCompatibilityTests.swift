@@ -42,6 +42,8 @@ final class ContentStateCompatibilityTests: XCTestCase {
         XCTAssertFalse(state.hasNavigation)
         XCTAssertNil(state.distanceUnits)
         XCTAssertEqual(state.resolvedDistanceUnits, .imperial)
+        XCTAssertNil(state.alertRadiusMeters)
+        XCTAssertEqual(state.noCamerasText(otherwise: "No cameras in range"), "No cameras in range")
     }
 
     /// Explicit nulls decode too. ActivityKit's own encoder omits them, but the
@@ -177,5 +179,24 @@ final class ContentStateCompatibilityTests: XCTestCase {
         let state = try JSONDecoder().decode(SurveillanceActivityAttributes.ContentState.self,
                                             from: JSONSerialization.data(withJSONObject: object))
         XCTAssertEqual(state.resolvedDistanceUnits, .imperial)
+    }
+
+    /// The alert radius is optional like every field added after the first
+    /// five: it round-trips, an explicit null decodes, and a state without it
+    /// encodes without the key.
+    func testOptionalAlertRadiusRoundTripsAndNullDecodes() throws {
+        var state = try JSONDecoder().decode(SurveillanceActivityAttributes.ContentState.self,
+                                            from: Data(payloadBeforeTurnsExisted.utf8))
+        state.alertRadiusMeters = 200
+        let encoded = try JSONEncoder().encode(state)
+        let decoded = try JSONDecoder().decode(SurveillanceActivityAttributes.ContentState.self, from: encoded)
+        XCTAssertEqual(decoded.alertRadiusMeters, 200)
+        XCTAssertEqual(decoded, state)
+
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(payloadBeforeTurnsExisted.utf8)) as? [String: Any])
+        object["alertRadiusMeters"] = NSNull()
+        let nulled = try JSONDecoder().decode(SurveillanceActivityAttributes.ContentState.self,
+                                             from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertNil(nulled.alertRadiusMeters)
     }
 }

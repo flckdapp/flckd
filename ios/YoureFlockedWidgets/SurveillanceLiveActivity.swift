@@ -239,7 +239,7 @@ struct SurveillanceLiveActivity: Widget {
             } else {
                 Image(systemName: "checkmark.shield.fill")
                     .foregroundStyle(.green)
-                Text("No cameras")
+                Text(state.noCamerasText(otherwise: "No cameras"))
                     .foregroundStyle(.white)
             }
         }
@@ -352,11 +352,11 @@ struct SurveillanceLiveActivity: Widget {
                 }
 
                 if context.state.nearbyCameraCount > 0 {
-                    Text("\(context.state.nearbyCameraCount) camera\(context.state.nearbyCameraCount == 1 ? "" : "s") nearby")
+                    Text(CameraStatusText.nearby(context.state.nearbyCameraCount))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("No cameras in range")
+                    Text(context.state.noCamerasText(otherwise: "No cameras in range"))
                         .font(.caption)
                         .foregroundStyle(.green)
                 }
@@ -454,7 +454,7 @@ struct SurveillanceLiveActivity: Widget {
                 Image(systemName: cameraTypeIcon(state.nearestCameraType))
                     .font(.caption)
                     .foregroundStyle(cameraTypeColor(state.nearestCameraType))
-                Text("\(state.nearbyCameraCount) camera\(state.nearbyCameraCount == 1 ? "" : "s") nearby")
+                Text(CameraStatusText.nearby(state.nearbyCameraCount))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white)
                 if state.nearestCameraDistance >= 0 {
@@ -466,7 +466,7 @@ struct SurveillanceLiveActivity: Widget {
                 Image(systemName: "checkmark.shield.fill")
                     .font(.caption)
                     .foregroundStyle(.green)
-                Text("No cameras in range")
+                Text(state.noCamerasText(otherwise: "No cameras in range"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
@@ -566,6 +566,15 @@ extension SurveillanceActivityAttributes.ContentState {
         isRerouting: false
     )
 
+    fileprivate static let previewClear = Self(
+        nearbyCameraCount: 0,
+        nearestCameraDistance: -1,
+        nearestCameraBearing: 0,
+        nearestCameraType: "",
+        isTracking: true,
+        alertRadiusMeters: 200
+    )
+
     fileprivate static let previewRerouting = Self(
         nearbyCameraCount: 0,
         nearestCameraDistance: -1,
@@ -584,6 +593,7 @@ extension SurveillanceActivityAttributes.ContentState {
     SurveillanceLiveActivity()
 } contentStates: {
     SurveillanceActivityAttributes.ContentState.previewCameraOnly
+    SurveillanceActivityAttributes.ContentState.previewClear
     SurveillanceActivityAttributes.ContentState.previewNavigating
     SurveillanceActivityAttributes.ContentState.previewRerouting
 }
@@ -592,6 +602,7 @@ extension SurveillanceActivityAttributes.ContentState {
     SurveillanceLiveActivity()
 } contentStates: {
     SurveillanceActivityAttributes.ContentState.previewCameraOnly
+    SurveillanceActivityAttributes.ContentState.previewClear
     SurveillanceActivityAttributes.ContentState.previewNavigating
     SurveillanceActivityAttributes.ContentState.previewRerouting
 }
@@ -600,6 +611,7 @@ extension SurveillanceActivityAttributes.ContentState {
     SurveillanceLiveActivity()
 } contentStates: {
     SurveillanceActivityAttributes.ContentState.previewCameraOnly
+    SurveillanceActivityAttributes.ContentState.previewClear
     SurveillanceActivityAttributes.ContentState.previewNavigating
     SurveillanceActivityAttributes.ContentState.previewRerouting
 }

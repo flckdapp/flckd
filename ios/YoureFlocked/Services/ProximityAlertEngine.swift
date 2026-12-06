@@ -439,7 +439,8 @@ final class ProximityAlertEngine {
                     nearestDistance: nearestDist,
                     nearestBearing: nearestBearing,
                     nearestCameraType: nearestType,
-                    isTracking: true
+                    isTracking: true,
+                    alertRadius: alertRadius
                 )
             }
         }

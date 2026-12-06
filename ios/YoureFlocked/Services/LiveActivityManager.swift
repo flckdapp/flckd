@@ -69,6 +69,7 @@ final class LiveActivityManager {
     /// Starts a Live Activity, unless one is already running or the feature is off.
     func startActivity(alertRadius: Double) {
         lastAlertRadius = alertRadius
+        lastCameraFields.alertRadiusMeters = alertRadius
 
         guard isSupported else { return }
         guard currentActivityID == nil else {
@@ -93,14 +94,17 @@ final class LiveActivityManager {
         nearestDistance: Double,
         nearestBearing: Double,
         nearestCameraType: String,
-        isTracking: Bool
+        isTracking: Bool,
+        alertRadius: Double? = nil
     ) async {
+        if let alertRadius { lastAlertRadius = alertRadius }
         lastCameraFields = CameraActivityFields(
             nearbyCameraCount: nearbyCameraCount,
             nearestCameraDistance: nearestDistance,
             nearestCameraBearing: nearestBearing,
             nearestCameraType: nearestCameraType,
-            isTracking: isTracking
+            isTracking: isTracking,
+            alertRadiusMeters: alertRadius ?? lastAlertRadius
         )
 
         guard let id = currentActivityID else { return }
@@ -147,8 +151,10 @@ final class LiveActivityManager {
             // nobody has requested an activity yet. The turn is worth a lock
             // screen on its own, and the camera row comes along with it.
             guard isSupported else { return }
+            let radius = lastAlertRadius ?? Self.storedAlertRadius()
+            if lastCameraFields.alertRadiusMeters == nil { lastCameraFields.alertRadiusMeters = radius }
             guard let id = Self.requestActivity(
-                alertRadius: lastAlertRadius ?? Self.storedAlertRadius(),
+                alertRadius: radius,
                 initialState: composedState()
             ) else { return }
 

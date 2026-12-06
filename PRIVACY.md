@@ -175,7 +175,8 @@ in place; the app does not guess where lights are.
 
 **The lock screen.** While you're navigating, the app's Live Activity shows
 the next turn above the camera warning. The whole payload is: the number of
-cameras nearby, the distance and bearing to the nearest one and its type,
+cameras nearby, the alert radius they are counted within (your Alert Radius
+setting), the distance and bearing to the nearest one and its type,
 whether tracking is on, the next maneuver as a small integer, the
 instruction text already spoken aloud, the distance to that turn, the
 arrival time, and whether a reroute is in progress. No coordinate is in it.
