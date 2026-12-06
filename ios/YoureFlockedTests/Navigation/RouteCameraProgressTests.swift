@@ -125,6 +125,77 @@ final class RouteCameraProgressTests: XCTestCase {
         XCTAssertEqual(progress.distanceToNext, 0)
     }
 
+    // MARK: - Stretches on the line
+
+    /// North 200 m to a corner, then east 200 m.
+    private let corner = [point(east: 0), point(east: 0, north: 200), point(east: 200, north: 200)]
+
+    func testASliceFollowsTheRouteThroughItsVertices() throws {
+        let geometry = RouteGeometry(corner)
+        let leg = geometry.cumulative[1]
+        XCTAssertEqual(geometry.length, leg + CameraExposureGeometry.distance(corner[1], corner[2]), accuracy: 1e-6)
+        let line = geometry.slice(from: 150, to: leg + 60)
+        XCTAssertEqual(line.count, 3, "start, the corner, end: no shortcut across it")
+        XCTAssertEqual(CameraExposureGeometry.distance(corner[0], line[0]), 150, accuracy: 0.1)
+        XCTAssertEqual(line[0].longitude, 0, accuracy: 1e-12)
+        XCTAssertEqual(line[1].latitude, corner[1].latitude)
+        XCTAssertEqual(line[1].longitude, corner[1].longitude)
+        XCTAssertEqual(CameraExposureGeometry.distance(corner[1], line[2]), 60, accuracy: 0.1)
+        XCTAssertEqual(line[2].latitude, corner[1].latitude, accuracy: 1e-12, "on the east leg")
+
+        let within = geometry.slice(from: 10, to: 20)
+        XCTAssertEqual(within.count, 2)
+        XCTAssertEqual(CameraExposureGeometry.distance(corner[0], within[1]), 20, accuracy: 0.1)
+        XCTAssertEqual(geometry.slice(from: 350, to: 1_000).last?.longitude, corner[2].longitude, "clamped to the route")
+        XCTAssertTrue(geometry.slice(from: 30, to: 30).isEmpty)
+        XCTAssertTrue(geometry.slice(from: 30, to: 10).isEmpty)
+        XCTAssertTrue(RouteGeometry([point(east: 0)]).slice(from: 0, to: 10).isEmpty)
+        XCTAssertEqual(geometry.slice(from: 0, to: leg).count, 2, "ending on a vertex adds it once")
+    }
+
+    /// Overlapping stretches of two cameras become one line; a short one
+    /// is widened to a dash; separate ones stay separate.
+    func testStretchesBecomeJoinedLinesOnTheRoute() {
+        let geometry = RouteGeometry(corner)
+        let stretches = RouteCameraStretches.make(geometry: geometry, stretches: [
+            .init(start: 20, end: 60), .init(start: 50, end: 90), .init(start: 300, end: 300),
+        ])
+        XCTAssertEqual(stretches.lines.count, 2)
+        XCTAssertEqual(CameraExposureGeometry.distance(corner[0], stretches.lines[0].first!), 20, accuracy: 0.1)
+        XCTAssertEqual(CameraExposureGeometry.distance(corner[0], stretches.lines[0].last!), 90, accuracy: 0.1)
+        let dash = stretches.lines[1]
+        XCTAssertEqual(CameraExposureGeometry.distance(dash.first!, dash.last!), RouteCameraStretches.minimumLength, accuracy: 0.1)
+        XCTAssertEqual(stretches, RouteCameraStretches.make(geometry: geometry, stretches: [
+            .init(start: 20, end: 90), .init(start: 300, end: 300),
+        ]))
+        XCTAssertNotEqual(stretches, RouteCameraStretches(lines: []))
+    }
+
+    /// The real cameras' stretches end up on the road the route drives.
+    func testARoutesStretchesLieOnItsRoad() {
+        let stretches = RouteCameraStretches.forRoute(path: road, cameras: [beside, lookingBack, facingAway])
+        XCTAssertEqual(stretches.lines.count, 2)
+        for line in stretches.lines {
+            for vertex in line { XCTAssertEqual(vertex.latitude, 0, accuracy: 1e-12, "on the road") }
+        }
+        let expected = RouteCameraCount.stretches(beside, path: road)[0]
+        XCTAssertEqual(CameraExposureGeometry.distance(road[0], stretches.lines[0][0]), expected.start, accuracy: 0.1)
+        XCTAssertLessThan(stretches.lines[1].last!.longitude, lookingBack.longitude, "the west-facing camera sees only road west of it")
+    }
+
+    /// A passed camera's stretches drop out of what is drawn.
+    func testPassedCamerasLeaveTheStretchesAhead() {
+        var progress = RouteCameraProgress.build(path: road, cameras: [beside, lookingBack])
+        XCTAssertEqual(progress.stretchesAhead.count, 2)
+        progress.advance(to: 300)
+        XCTAssertEqual(progress.stretchesAhead.count, 2, "inside the first: still drawn")
+        progress.advance(to: 400)
+        XCTAssertEqual(progress.stretchesAhead.count, 1)
+        XCTAssertEqual(progress.stretchesAhead.first, progress.cameras[1].stretches.first)
+        progress.advance(to: 1_100)
+        XCTAssertTrue(progress.stretchesAhead.isEmpty)
+    }
+
     func testMarkerRelevance() {
         let marks = RouteCameraMarks(route: [1, 2], passed: [1])
         XCTAssertEqual(CameraMarkerRelevance.of(1, marks: marks), .passed)
@@ -205,6 +276,29 @@ final class RouteCameraTrackerTests: XCTestCase {
         XCTAssertFalse(changed.withLock { $0 }, "nothing passed")
         tracker.update(traveled: 400, onRoute: true)
         XCTAssertTrue(changed.withLock { $0 })
+    }
+
+    /// The tracker's stretches arrive with the build, lose a camera's when
+    /// it is passed, and go at once with a new route.
+    func testStretchesFollowTheBuildPassesAndNewRoutes() async {
+        let tracker = RouteCameraTracker(storeCameras: { [] }, filter: { .all })
+        XCTAssertNil(tracker.stretches)
+        tracker.setRoute(road, seed: [beside, lookingBack])
+        await tracker.waitForBuild()
+        XCTAssertEqual(tracker.stretches?.lines.count, 2)
+
+        tracker.update(traveled: 200, onRoute: true)
+        XCTAssertEqual(tracker.stretches?.lines.count, 2)
+        tracker.update(traveled: 400, onRoute: true)
+        XCTAssertEqual(tracker.stretches?.lines.count, 1)
+
+        tracker.setRoute([point(east: 0), point(east: 500)], seed: [beside])
+        XCTAssertNil(tracker.stretches, "the old route's stretches lie on the old road")
+        XCTAssertNotNil(tracker.marks, "the marks wait for the new build")
+        await tracker.waitForBuild()
+        XCTAssertEqual(tracker.stretches?.lines.count, 1)
+        tracker.setRoute(nil)
+        XCTAssertNil(tracker.stretches)
     }
 
     /// A newer route makes an older build stale.

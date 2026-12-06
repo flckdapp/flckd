@@ -274,7 +274,7 @@ enum RouteCameraCount {
 
     /// Sorted, with stretches that overlap or lie within one sample of each
     /// other made one.
-    private static func joined(_ stretches: [Stretch]) -> [Stretch] {
+    static func joined(_ stretches: [Stretch]) -> [Stretch] {
         var result: [Stretch] = []
         for stretch in stretches.sorted(by: { $0.start < $1.start }) {
             if let last = result.last, stretch.start <= last.end + sampleMeters * 1.01 {

@@ -27,9 +27,23 @@ final class CarPlayPreviewRoute {
     static let shared = CarPlayPreviewRoute()
 
     private(set) var drawing: Drawing?
+    /// The stretches of the drawn route its cameras can see, worked out off
+    /// the main actor after `show`; nil until then.
+    private(set) var stretches: RouteCameraStretches?
+    /// Bumped by every `show`, so stretches worked out for an earlier
+    /// drawing are dropped.
+    @ObservationIgnored private(set) var generation = 0
 
     func show(_ drawing: Drawing?) {
+        generation += 1
         self.drawing = drawing
+        stretches = nil
+    }
+
+    /// The stretches for the drawing `show` put up as `generation`.
+    func showStretches(_ stretches: RouteCameraStretches, generation: Int) {
+        guard generation == self.generation, drawing != nil else { return }
+        self.stretches = stretches
     }
 
     /// Adds the route to a snapshot with no guidance: its line and its
@@ -41,6 +55,7 @@ final class CarPlayPreviewRoute {
         snapshot.destinationCoordinate = drawing.destination
         snapshot.destinationName = drawing.destinationName
         snapshot.cameraMarks = drawing.routeCameraIDs.map { RouteCameraMarks(route: $0) }
+        snapshot.cameraStretches = stretches
     }
 }
 
@@ -349,6 +364,17 @@ final class CarPlayTripFlow {
                                 destinationName: planner.destination?.name ?? "Destination",
                                 cameras: choice.cameras.filter(filter.allows),
                                 routeCameraIDs: Set(choice.exposedCameras.filter(filter.allows).map(\.id))))
+        // The stretches its counted cameras can see, drawn on its line.
+        let preview = previewRoute
+        let generation = preview.generation
+        let path = choice.plan.route.coordinates
+        let cameras = choice.exposedCameras.filter(filter.allows)
+        Task {
+            let stretches = await Task.detached(priority: .userInitiated) {
+                RouteCameraStretches.forRoute(path: path, cameras: cameras)
+            }.value
+            preview.showStretches(stretches, generation: generation)
+        }
         let units = DistanceUnits.selected()
         mapTemplate.updateEstimates(estimates(for: choice, units: units), for: trip)
         onChange?()

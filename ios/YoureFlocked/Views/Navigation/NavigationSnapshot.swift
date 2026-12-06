@@ -26,6 +26,9 @@ struct NavigationSnapshot {
     /// The cameras on the route shown and those the car has passed, for
     /// marker styles; nil with no route (every marker in the usual style).
     var cameraMarks: RouteCameraMarks?
+    /// The parts of the route shown that cameras ahead can see, drawn in a
+    /// warning colour over the route line; nil for none.
+    var cameraStretches: RouteCameraStretches?
     /// Suspected locations to draw, when the user turned them on. Drawn
     /// only by a map that culls to its visible region (CarPlay's).
     var suspectedLocations: [SuspectedLocation] = []
@@ -73,6 +76,7 @@ extension NavigationSnapshot {
             destinationCoordinate: session.destination?.coordinate,
             cameras: cameras,
             cameraMarks: session.routeCameraProgress.marks,
+            cameraStretches: session.routeCameraProgress.stretches,
             status: Self.status(of: session, showsRerouteResult: showsRerouteResult),
             voiceMode: session.voiceMode,
             voiceEnabled: voiceEnabled

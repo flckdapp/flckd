@@ -92,7 +92,109 @@ struct RouteCameraProgress: Sendable, Equatable {
 
     var passedIDs: Set<Int64> { Set(cameras.prefix(passedCount).map(\.id)) }
 
+    /// The stretches still to drive past: those of the cameras not yet
+    /// passed that end ahead of the car, joined where they overlap. A passed
+    /// camera's stretches drop out.
+    var stretchesAhead: [RouteCameraCount.Stretch] {
+        RouteCameraCount.joined(cameras.dropFirst(passedCount).flatMap { camera in
+            camera.stretches.filter { $0.end >= traveled }
+        })
+    }
+
     var marks: RouteCameraMarks { RouteCameraMarks(route: ids, passed: passedIDs) }
+}
+
+/// A route's geometry with the distance along it to each vertex, measured
+/// as `RouteCameraCount` measures it, to cut stretches out of.
+struct RouteGeometry: Sendable {
+    let path: [CLLocationCoordinate2D]
+    /// Metres from the start to each vertex.
+    let cumulative: [Double]
+
+    init(_ path: [CLLocationCoordinate2D]) {
+        self.path = path
+        var cumulative = path.isEmpty ? [] : [0.0]
+        for (a, b) in zip(path, path.dropFirst()) {
+            cumulative.append(cumulative[cumulative.count - 1] + CameraExposureGeometry.distance(a, b))
+        }
+        self.cumulative = cumulative
+    }
+
+    var length: Double { cumulative.last ?? 0 }
+
+    /// The route from `start` to `end` metres along it: the points at both
+    /// ends, interpolated on their segments the way the stretches were
+    /// sampled, and every vertex between, so the line follows the road
+    /// exactly. Empty for an empty range or a route with fewer than two
+    /// points.
+    func slice(from start: Double, to end: Double) -> [CLLocationCoordinate2D] {
+        guard path.count > 1, start.isFinite, end.isFinite else { return [] }
+        let lower = min(max(0, start), length), upper = min(max(0, end), length)
+        guard upper > lower else { return [] }
+        let first = segment(containing: lower), last = segment(containing: upper)
+        var line = [point(on: first, at: lower)]
+        if last > first { line += path[(first + 1)...last] }
+        let tail = point(on: last, at: upper)
+        if let previous = line.last, previous.latitude != tail.latitude || previous.longitude != tail.longitude {
+            line.append(tail)
+        }
+        return line
+    }
+
+    /// The last segment starting at or before `distance`.
+    private func segment(containing distance: Double) -> Int {
+        var low = 0, high = path.count - 2
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if cumulative[middle] <= distance { low = middle } else { high = middle - 1 }
+        }
+        return low
+    }
+
+    private func point(on segment: Int, at distance: Double) -> CLLocationCoordinate2D {
+        let a = path[segment], b = path[segment + 1]
+        let length = cumulative[segment + 1] - cumulative[segment]
+        let fraction = length > 0 ? min(1, max(0, (distance - cumulative[segment]) / length)) : 0
+        return CLLocationCoordinate2D(latitude: a.latitude + (b.latitude - a.latitude) * fraction,
+                                      longitude: a.longitude + (b.longitude - a.longitude) * fraction)
+    }
+}
+
+/// The parts of a route a camera can see, as lines a map draws over its
+/// route line: sub-polylines of the route's own geometry, one per joined
+/// stretch, with no connector between them.
+struct RouteCameraStretches: Equatable, Sendable {
+    /// A stretch shorter than this (a single sample inside a narrow wedge)
+    /// is widened to it around its middle, so it shows as a dash rather
+    /// than a dot.
+    static let minimumLength = 6.0
+
+    var lines: [[CLLocationCoordinate2D]]
+
+    static func make(geometry: RouteGeometry, stretches: [RouteCameraCount.Stretch]) -> Self {
+        let widened = stretches.map { stretch -> RouteCameraCount.Stretch in
+            guard stretch.end - stretch.start < minimumLength else { return stretch }
+            let middle = (stretch.start + stretch.end) / 2
+            return .init(start: middle - minimumLength / 2, end: middle + minimumLength / 2)
+        }
+        return Self(lines: RouteCameraCount.joined(widened)
+            .map { geometry.slice(from: $0.start, to: $0.end) }
+            .filter { $0.count > 1 })
+    }
+
+    /// Every stretch of `path` that `cameras` can see, for a route nobody
+    /// is driving yet (a trip preview). The cameras should already be
+    /// filtered. Off the main actor: it walks the cameras against the route.
+    static func forRoute(path: [CLLocationCoordinate2D], cameras: [SurveillanceCamera]) -> Self {
+        let progress = RouteCameraProgress.build(path: path, cameras: cameras)
+        return make(geometry: RouteGeometry(path), stretches: progress.stretchesAhead)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.lines.count == rhs.lines.count && zip(lhs.lines, rhs.lines).allSatisfy { a, b in
+            a.count == b.count && zip(a, b).allSatisfy { $0.latitude == $1.latitude && $0.longitude == $1.longitude }
+        }
+    }
 }
 
 /// Which cameras a map should draw as on the route shown, and which of
@@ -156,8 +258,9 @@ enum CameraMarkerRelevance: Equatable, Sendable {
 /// next fix by comparing the store's array, which is a buffer identity
 /// check while nothing was fetched, and the cameras are rebuilt.
 ///
-/// `marks` and `camerasAhead` change only when the route's cameras are
-/// known or the car passes one, so observers rebuild then and not per fix.
+/// `marks`, `camerasAhead` and `stretches` change only when the route's
+/// cameras are known or the car passes one, so observers rebuild then and
+/// not per fix.
 @Observable @MainActor
 final class RouteCameraTracker {
 
@@ -168,11 +271,16 @@ final class RouteCameraTracker {
     /// Cameras still ahead on the route; nil until known, and the previous
     /// route's count while a reroute's build runs.
     private(set) var camerasAhead: Int?
+    /// The stretches of the route the cameras ahead can see, for the map to
+    /// draw on its route line. Unlike the marks, a new route clears them at
+    /// once: they lie on the old route's road.
+    private(set) var stretches: RouteCameraStretches?
 
     @ObservationIgnored private let storeCameras: @MainActor () -> [SurveillanceCamera]
     @ObservationIgnored private let filter: @MainActor () -> CameraTypeFilter
     @ObservationIgnored private var progress: RouteCameraProgress?
     @ObservationIgnored private var path: [CLLocationCoordinate2D]?
+    @ObservationIgnored private var geometry: RouteGeometry?
     @ObservationIgnored private var seed: [SurveillanceCamera] = []
     @ObservationIgnored private var builtStore: [SurveillanceCamera] = []
     @ObservationIgnored private var builtFilter: CameraTypeFilter?
@@ -200,7 +308,9 @@ final class RouteCameraTracker {
         self.path = path
         self.seed = seed
         progress = nil
+        geometry = nil
         traveled = 0
+        if stretches != nil { stretches = nil }
         // A new route keeps the last route's marks and count until its own
         // build lands, so the markers and the car's camera detail don't
         // blink out on every reroute.
@@ -249,13 +359,14 @@ final class RouteCameraTracker {
         let current = generation
         build = Task { [weak self] in
             let work = Task.detached(priority: .utility) {
-                RouteCameraProgress.build(path: path, cameras: seed + store, filter: filter)
+                (RouteCameraProgress.build(path: path, cameras: seed + store, filter: filter), RouteGeometry(path))
             }
-            let built = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            let (built, geometry) = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard let self, !Task.isCancelled, self.generation == current else { return }
             var progress = built
             progress.advance(to: self.traveled)
             self.progress = progress
+            self.geometry = geometry
             self.build = nil
             self.publish()
             if self.stale {
@@ -270,5 +381,10 @@ final class RouteCameraTracker {
         if nextMarks != marks { marks = nextMarks }
         let ahead = progress?.aheadCount
         if ahead != camerasAhead { camerasAhead = ahead }
+        var nextStretches: RouteCameraStretches?
+        if let progress, let geometry {
+            nextStretches = RouteCameraStretches.make(geometry: geometry, stretches: progress.stretchesAhead)
+        }
+        if nextStretches != stretches { stretches = nextStretches }
     }
 }

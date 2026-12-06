@@ -152,7 +152,7 @@ ios/
         NavigationMapOrientation.swift     heading-up 3D or north-up 2D while following, and where the choice is saved
         DebugDriveSimulation.swift          debug only: uniform path samples, simulated speed and clock
         CameraExposure.swift                shared route distance geometry and speech-only observability predicate
-        RouteCameraProgress.swift          the active route's cameras by the route-count rule: ahead, passed, next
+        RouteCameraProgress.swift          the active route's cameras by the route-count rule: ahead, passed, the stretches they see
         CameraPromptSelector.swift         pure camera type, clip and preference gating
         RouteSignals.swift                 optional on-device trace_attributes and signal-to-turn mapping
         PromptText.swift                   the sentence each clip says, numbers spelled out
@@ -902,6 +902,33 @@ Decisions:
   route, the line shows through around its letters. MapKit has no public way
   to hide buildings, and when the map is tilted they are drawn over the line,
   so a tall building on the near corner can hide part of a turn.
+- **Where cameras can see the route is drawn on the line.** The stretches of
+  the route a camera can see, by the route-count rule
+  (`RouteCameraCount.stretches`, the cameras the route card counts), are
+  drawn in a warning orange over the teal line, at the line's width and at
+  the same `.aboveRoads` level, added after it so they draw on top and
+  street names still draw over all of it. Each is a sub-polyline cut from
+  the route's own geometry (`RouteGeometry.slice`: the two ends interpolated
+  on their segments the way the stretches were sampled, every vertex in
+  between), so it follows the road through bends and never joins one
+  stretch to the next; overlapping stretches of different cameras are one
+  line, and a stretch shorter than 6 m (a single sample in a narrow wedge)
+  is widened to a 6 m dash so it shows. During guidance they come from
+  `RouteCameraTracker` with the marks: a passed camera's stretches drop out,
+  and nothing changes between passes, so the stretch overlays are replaced
+  only when a camera is passed, when the cameras are rebuilt, or when the
+  route overlays themselves are replaced (step advance, reroute), and the
+  line and casing are left alone when only the stretches change. A new
+  route clears them at once, since they lie on the old road, while the
+  marker marks wait for the new build. A trip preview works out the selected
+  choice's stretches from its counted cameras off the main actor
+  (`RouteCameraStretches.forRoute`) and draws them when ready, dropping them
+  if another choice was selected meanwhile. The orange is a dynamic colour,
+  deeper on the light map and brighter on the dark, resolved for the map's
+  style when an overlay is drawn; a style change redraws the stretches. The
+  same controller draws them on the car's main map, the Dashboard's and the
+  phone's driving screen: the phone shows the same route and the same
+  cameras, and seeing where on it a camera watches is as useful there.
 - **The driving zoom opens gradually with speed.** Distance stays at 450 m
   through 20 mph, then follows `450 + 1250 * ((mph - 20) / 50)^2`, capped at
   1700 m at 70 mph. This gives about 563 m at 35 mph and 763 m at 45 mph while

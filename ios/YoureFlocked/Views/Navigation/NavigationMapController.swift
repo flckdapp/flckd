@@ -119,6 +119,9 @@ import UIKit
     private var cameraModels: [ObjectIdentifier: SurveillanceCamera] = [:]
     /// The route shown's cameras and those passed, for marker styles.
     private var cameraMarks: RouteCameraMarks?
+    /// The camera-visible stretches drawn over the route line.
+    private var cameraStretches: RouteCameraStretches?
+    private var stretchOverlays: [MKPolyline] = []
     private var geometry: [CLLocationCoordinate2D] = []
     private var destination: MKPointAnnotation?
     private var heading = 0.0
@@ -161,6 +164,11 @@ import UIKit
             observer.onBegin = { [weak self] in self?.beginInteraction() }
             observer.onEnd = { [weak self] in self?.endInteraction() }
             map.addGestureRecognizer(observer)
+        }
+        // The stretches' colour is resolved for the map's light or dark when
+        // drawn; redraw them when that changes (CarPlay follows the car).
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (controller: NavigationMapController, _: UITraitCollection) in
+            controller.replaceStretchOverlays()
         }
     }
 
@@ -313,9 +321,32 @@ import UIKit
     /// The level the route line and its casing are drawn at.
     static let routeOverlayLevel = MKOverlayLevel.aboveRoads
 
-    /// How many route polylines (line and casing) are on the map at each level.
+    /// How many route polylines (casing, line and camera stretches) are on
+    /// the map at each level.
     var routeOverlayCounts: (aboveLabels: Int, aboveRoads: Int) {
         (map.overlays(in: .aboveLabels).count, map.overlays(in: .aboveRoads).count)
+    }
+
+    /// The route level's overlays back to front, by title ("route-casing",
+    /// nil for the line, `cameraStretchTitle`), with their point counts and
+    /// identities. For tests.
+    var routeOverlays: [(title: String?, points: Int, id: ObjectIdentifier)] {
+        map.overlays(in: Self.routeOverlayLevel).compactMap { overlay in
+            guard let polyline = overlay as? MKPolyline else { return nil }
+            return (polyline.title, polyline.pointCount, ObjectIdentifier(polyline))
+        }
+    }
+
+    /// The title of a camera-visible stretch's polyline.
+    static let cameraStretchTitle = "camera-stretch"
+
+    /// The stretches' warning orange: deep enough to read on the light map,
+    /// brighter on the dark one, and apart from the teal line and the white
+    /// casing either way.
+    static let cameraStretchColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 1.0, green: 0.62, blue: 0.04, alpha: 1)
+            : UIColor(red: 0.90, green: 0.36, blue: 0.0, alpha: 1)
     }
 
     /// True while the display link exists and isn't paused: the view is in a
@@ -662,9 +693,16 @@ import UIKit
                 map.addOverlay(casing, level: Self.routeOverlayLevel)
                 map.addOverlay(MKPolyline(coordinates: geometry, count: geometry.count), level: Self.routeOverlayLevel)
             }
+            // Removed with the rest; back on top of the new line.
+            stretchOverlays = []
+            replaceStretchOverlays()
             // A new route in the overview (CarPlay's trip preview switching
             // route choices) is framed now, not at the next fix.
             refreshOverview()
+        }
+        if snapshot.cameraStretches != cameraStretches {
+            cameraStretches = snapshot.cameraStretches
+            replaceStretchOverlays()
         }
         if !sameGeometry(renderRoute, snapshot.motionGeometry) { renderRoute = snapshot.motionGeometry }
         if let coordinate = snapshot.destinationCoordinate {
@@ -735,6 +773,22 @@ import UIKit
         content.alpha = relevance.alpha
         content.transform = CGAffineTransform(scaleX: relevance.scale, y: relevance.scale)
         marker.zPriority = MKAnnotationViewZPriority(rawValue: relevance.zPriority)
+    }
+
+    /// Puts the camera-visible stretches on top of the route line, at its
+    /// level, replacing the ones there. Only the stretch overlays change;
+    /// the line and casing stay. Runs when the route or the stretches change
+    /// (a camera passed), never per frame. Drawn only with a route line.
+    private func replaceStretchOverlays() {
+        map.removeOverlays(stretchOverlays)
+        stretchOverlays = []
+        guard geometry.count > 1, let cameraStretches else { return }
+        stretchOverlays = cameraStretches.lines.map { line in
+            let polyline = MKPolyline(coordinates: line, count: line.count)
+            polyline.title = Self.cameraStretchTitle
+            return polyline
+        }
+        map.addOverlays(stretchOverlays, level: Self.routeOverlayLevel)
     }
 
     // MARK: - Cameras In View
@@ -971,6 +1025,14 @@ import UIKit
     func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
         guard let polyline = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
         let renderer = MKPolylineRenderer(polyline: polyline)
+        if polyline.title == Self.cameraStretchTitle {
+            // The line's width, so it covers the teal; the casing shows
+            // round it. Resolved now: renderers don't follow trait changes.
+            renderer.strokeColor = Self.cameraStretchColor.resolvedColor(with: mapView.traitCollection)
+            renderer.lineWidth = 7
+            renderer.lineCap = .round; renderer.lineJoin = .round
+            return renderer
+        }
         let casing = polyline.title == "route-casing"
         renderer.strokeColor = casing ? .white : UIColor(NavigationPalette.accent)
         renderer.lineWidth = casing ? 10 : 7
