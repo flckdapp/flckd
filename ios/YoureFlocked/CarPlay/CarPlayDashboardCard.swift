@@ -10,38 +10,60 @@ import Observation
 /// the alert radius, in the alert mode, after the camera-type filter, the
 /// same list it hands the Live Activity as `nearbyCameraCount`. So the card
 /// and the Live Activity never disagree, and the wording is the Live
-/// Activity's: "3 cameras nearby", "No cameras in range". The car map draws
-/// every camera in view, a wider area, which "in range" leaves room for.
+/// Activity's (`CameraStatusText`): "3 cameras nearby", and with none in
+/// range the alert radius, "None within 650 ft", so it is plain that the
+/// car map's cameras further away weren't missed.
 enum CarPlayCameraStatus: Equatable {
     /// No fix yet: nothing to say about cameras.
     case unknown
     /// Camera tracking is off.
     case paused
-    /// Cameras within the alert radius, nearest first, and the nearest's
-    /// kind, which colours the button's marker.
-    case nearby(count: Int, nearest: SurveillanceType?)
+    /// Cameras within the alert radius, nearest first, the nearest's kind,
+    /// which colours the button's marker, and the radius as shown ("650 ft"),
+    /// nil if unknown.
+    case nearby(count: Int, nearest: SurveillanceType?, within: String? = nil)
 
-    static func of(isTracking: Bool, hasFix: Bool, nearby: [SurveillanceCamera]) -> Self {
+    static func of(isTracking: Bool, hasFix: Bool, nearby: [SurveillanceCamera],
+                   alertRadius: Double? = nil, units: DistanceUnits = .imperial) -> Self {
         guard isTracking else { return .paused }
         guard hasFix else { return .unknown }
-        return .nearby(count: nearby.count, nearest: nearby.first?.surveillanceType)
+        return .nearby(count: nearby.count, nearest: nearby.first?.surveillanceType,
+                       within: CameraStatusText.radius(alertRadius, units: units))
     }
 
-    /// Longest first: CarPlay shows the first that fits.
+    /// The status as the Destination button's title, longest first: CarPlay
+    /// shows the first that fits. CarPlay draws only the icon and title on
+    /// the Dashboard card, so this is where the status has to be. With no
+    /// fix there is no status, and the button keeps its own name.
+    var titleVariants: [String] {
+        switch self {
+        case .unknown: return CarPlayDashboardShortcut.destinations.titleVariants
+        case .paused, .nearby: return statusVariants
+        }
+    }
+
+    /// The same status for the second line, which CarPlay may show.
     var subtitleVariants: [String] {
         switch self {
         case .unknown: return ["Search or nearby places", "Search"]
+        case .paused, .nearby: return statusVariants
+        }
+    }
+
+    private var statusVariants: [String] {
+        switch self {
+        case .unknown: return []
         case .paused: return ["Camera alerts paused", "Alerts paused", "Paused"]
-        case .nearby(0, _): return ["No cameras in range", "No cameras"]
-        case .nearby(1, _): return ["1 camera nearby", "1 camera"]
-        case .nearby(let count, _): return ["\(count) cameras nearby", "\(count) cameras"]
+        case .nearby(0, _, let within?): return ["None within \(within)", "None nearby"]
+        case .nearby(0, _, nil): return ["No cameras in range", "None nearby"]
+        case .nearby(let count, _, _): return [CameraStatusText.nearby(count), "\(count) camera\(count == 1 ? "" : "s")"]
         }
     }
 
     /// The kind whose marker colour goes on the button, if any camera is
     /// near.
     var markerType: SurveillanceType? {
-        if case .nearby(let count, let nearest) = self, count > 0 { return nearest ?? .unknown }
+        if case .nearby(let count, let nearest, _) = self, count > 0 { return nearest ?? .unknown }
         return nil
     }
 }
@@ -58,7 +80,7 @@ struct CarPlayDashboardCard: Equatable {
 
     @MainActor
     static func make(recents: [RecentDestination], isTracking: Bool, location: CLLocation?,
-                     nearby: [SurveillanceCamera], units: DistanceUnits) -> Self {
+                     nearby: [SurveillanceCamera], alertRadius: Double? = nil, units: DistanceUnits) -> Self {
         let shortcuts = CarPlayDashboardShortcut.available(recents: recents)
         var distance: String?
         if let location, let recent = recents.first {
@@ -66,8 +88,18 @@ struct CarPlayDashboardCard: Equatable {
             distance = Self.distanceText(meters, units: units)
         }
         return Self(shortcuts: shortcuts,
-                    cameras: .of(isTracking: isTracking, hasFix: location != nil, nearby: nearby),
+                    cameras: .of(isTracking: isTracking, hasFix: location != nil, nearby: nearby,
+                                 alertRadius: alertRadius, units: units),
                     recentDistance: distance)
+    }
+
+    /// Longest first. The Destination button's title is the camera status;
+    /// a recent destination's is its name.
+    func titleVariants(for shortcut: CarPlayDashboardShortcut) -> [String] {
+        switch shortcut {
+        case .destinations: return cameras.titleVariants
+        case .recent: return shortcut.titleVariants
+        }
     }
 
     /// Longest first.

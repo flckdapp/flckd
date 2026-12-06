@@ -107,7 +107,8 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         return CarPlayDashboardCardFeed {
             CarPlayDashboardCard.make(recents: planner.recents, isTracking: locationManager.isTracking,
                                       location: locationManager.currentLocation,
-                                      nearby: cameraStore.nearbyCameras.map(\.camera), units: .selected())
+                                      nearby: cameraStore.nearbyCameras.map(\.camera),
+                                      alertRadius: locationManager.alertRadius, units: .selected())
         }
     }
 
@@ -126,9 +127,10 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
     private func button(for shortcut: CarPlayDashboardShortcut, card: CarPlayDashboardCard,
                         scale: CGFloat) -> CPDashboardButton? {
         let marker = shortcut == .destinations ? card.cameras.markerType : nil
+        let titles = card.titleVariants(for: shortcut)
         guard let image = CarPlayManeuverImages.dashboardButton(shortcut.symbolName, marker: marker, scale: scale),
-              shortcut.titleVariants.contains(where: { !$0.isEmpty }) else { return nil }
-        return CPDashboardButton(titleVariants: shortcut.titleVariants, subtitleVariants: card.subtitleVariants(for: shortcut),
+              titles.contains(where: { !$0.isEmpty }) else { return nil }
+        return CPDashboardButton(titleVariants: titles, subtitleVariants: card.subtitleVariants(for: shortcut),
                                  image: image) { @Sendable [weak self] _ in
             // `CPDashboardButton` has no actor annotation; CarPlay names no
             // thread for the handler.
@@ -168,7 +170,7 @@ private extension CarPlayCameraStatus {
         switch self {
         case .unknown: return "unknown"
         case .paused: return "paused"
-        case .nearby(let count, _): return "\(count)"
+        case .nearby(let count, _, _): return "\(count)"
         }
     }
 }

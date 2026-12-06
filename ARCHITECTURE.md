@@ -1599,22 +1599,27 @@ destination list, and the most recent destination, which plans to it and
 shows the trip preview. CarPlay hides them during navigation by itself.
 
 The card is the one thing on the Dashboard the app owns while idle (Live
-Activity buttons are turned off in CarPlay), so its subtitles carry status
-(`CarPlayDashboardCard`). Destination's subtitle is the camera status, and
-its count is the Live Activity's own: `CameraStore.nearbyCameras`, the list
+Activity buttons are turned off in CarPlay), so it carries status
+(`CarPlayDashboardCard`). CarPlay draws only each button's icon and title
+on this Dashboard and ignores the subtitle, so the Destination button's
+title is the camera status; pressing it still opens the destination list.
+Its count is the Live Activity's own: `CameraStore.nearbyCameras`, the list
 the proximity engine builds on each detection pass from the cameras within
 the alert radius (200 m by default), in the alert mode, after the
 camera-type filter, and hands the Live Activity as its camera count. The
-words are the Live Activity's too: "3 cameras nearby", "No cameras in
-range" (shorter variants follow for narrow cars), "Camera alerts paused"
-with tracking off, and the old "Search or nearby places" before the first
-fix. So the card reads "No cameras in range" for most of a drive, as the
-Live Activity does, even with cameras drawn on the map ahead; "in range"
-is the alert range. The recent destination's subtitle is its
+words are the Live Activity's too (`CameraStatusText`): "3 cameras nearby",
+then "3 cameras" for narrow cars; with none in range the alert radius as
+Settings' slider shows it, in the chosen units, "None within 650 ft" or
+"None within 200 m", then "None nearby"; "Camera alerts paused" with
+tracking off; and "Destination" before the first fix, when there is no
+status. Naming the radius makes plain that "none" means none that close:
+the car map draws cameras further ahead. The subtitle still carries the
+same status (and "Search or nearby places" before the first fix) for a car
+that shows it. The recent destination's subtitle is its
 straight-line distance ("2.1 mi away", in the chosen units), then its
 address; nothing is planned to fill it. The card follows recents,
 tracking, the fix and the in-range list through observation
-(`CarPlayDashboardCardFeed`), but replaces `shortcutButtons`, which swaps
+(`CarPlayDashboardCardFeed`), the alert radius among them, but replaces `shortcutButtons`, which swaps
 the whole card, only when what it shows changes, and then no more than
 every 2 seconds for a camera or button change and every 30 seconds for a
 distance alone (`CarPlayDashboardRefresh`). Distances are rounded to a
@@ -1661,7 +1666,7 @@ camera row's "No cameras in range") names the alert radius instead, "None
 within 650 ft", from an optional `alertRadiusMeters` in the payload, which
 the proximity engine sends with each camera update (the radius it counted
 within) and the manager sets when it requests an activity. A payload from
-an older build has no radius and keeps the old words.  CarPlay places the card, and any guidance
+an older build has no radius and keeps the old words. Where CarPlay places the card, and any guidance
 banner it draws over it, are CarPlay's layout, not the app's.
 
 The two turn distances on the Dashboard, CarPlay's maneuver card and this

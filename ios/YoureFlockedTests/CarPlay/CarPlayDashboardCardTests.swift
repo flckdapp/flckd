@@ -32,18 +32,47 @@ final class CarPlayDashboardCardTests: XCTestCase {
     // MARK: - Camera status
 
     func testCountsUseTheLiveActivitysWords() {
-        XCTAssertEqual(CarPlayCameraStatus.nearby(count: 0, nearest: nil).subtitleVariants, ["No cameras in range", "No cameras"])
+        XCTAssertEqual(CarPlayCameraStatus.nearby(count: 0, nearest: nil).subtitleVariants, ["No cameras in range", "None nearby"])
+        XCTAssertEqual(CarPlayCameraStatus.nearby(count: 0, nearest: nil, within: "650 ft").subtitleVariants,
+                       ["None within 650 ft", "None nearby"])
         XCTAssertEqual(CarPlayCameraStatus.nearby(count: 1, nearest: .alpr).subtitleVariants, ["1 camera nearby", "1 camera"])
         XCTAssertEqual(CarPlayCameraStatus.nearby(count: 3, nearest: .camera).subtitleVariants, ["3 cameras nearby", "3 cameras"])
     }
 
     func testVariantsGoLongestFirst() {
         let statuses: [CarPlayCameraStatus] = [.unknown, .paused, .nearby(count: 0, nearest: nil),
+                                               .nearby(count: 0, nearest: nil, within: "1,650 ft"),
                                                .nearby(count: 1, nearest: .alpr), .nearby(count: 12, nearest: .alpr)]
         for status in statuses {
-            let lengths = status.subtitleVariants.map(\.count)
-            XCTAssertEqual(lengths, lengths.sorted(by: >), "\(status)")
+            for variants in [status.subtitleVariants, status.titleVariants] {
+                let lengths = variants.map(\.count)
+                XCTAssertEqual(lengths, lengths.sorted(by: >), "\(status)")
+            }
         }
+    }
+
+    /// CarPlay draws only the icon and title on the Dashboard, so the
+    /// Destination button's title is the camera status, in the Live
+    /// Activity's words and the user's radius and units. With no fix it
+    /// keeps its name; a recent destination keeps its name too.
+    func testTheDestinationTitleIsTheCameraStatus() {
+        func card(_ nearby: [SurveillanceCamera], radius: Double? = 200, units: DistanceUnits = .imperial,
+                  tracking: Bool = true, location: CLLocation? = fix()) -> CarPlayDashboardCard {
+            CarPlayDashboardCard.make(recents: [recent("Place", east: 1_000)], isTracking: tracking, location: location,
+                                      nearby: nearby, alertRadius: radius, units: units)
+        }
+        XCTAssertEqual(card([]).titleVariants(for: .destinations), ["None within 650 ft", "None nearby"])
+        XCTAssertEqual(card([], units: .metric).titleVariants(for: .destinations), ["None within 200 m", "None nearby"])
+        XCTAssertEqual(card([camera(1), camera(2)]).titleVariants(for: .destinations), ["2 cameras nearby", "2 cameras"])
+        XCTAssertEqual(card([camera(1)]).titleVariants(for: .destinations), ["1 camera nearby", "1 camera"])
+        XCTAssertEqual(card([], radius: nil).titleVariants(for: .destinations), ["No cameras in range", "None nearby"])
+        XCTAssertEqual(card([], tracking: false).titleVariants(for: .destinations),
+                       ["Camera alerts paused", "Alerts paused", "Paused"])
+        XCTAssertEqual(card([], location: nil).titleVariants(for: .destinations), ["Destination"])
+        XCTAssertEqual(card([]).titleVariants(for: .recent(recent("Place", east: 1_000))), ["Place"])
+        XCTAssertEqual(card([]).subtitleVariants(for: .destinations).first, "None within 650 ft", "the second line still says it")
+        XCTAssertNotEqual(card([], radius: 100), card([]), "a new radius is a change to show")
+        XCTAssertTrue(card([], radius: 100).isUrgentChange(from: card([])))
     }
 
     func testTrackingOffSaysPausedAndNoFixSaysNothingAboutCameras() {
