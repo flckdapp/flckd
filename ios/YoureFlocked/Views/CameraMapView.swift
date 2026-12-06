@@ -111,6 +111,13 @@ struct CameraMapView: View {
             // process by `AppLaunchWork`, for this window or CarPlay.
             await loadSuspectedLocations()
         }
+        .onChange(of: showSuspectedLocations) { _, isOn in
+            if isOn {
+                Task { await loadSuspectedLocations() }
+            } else {
+                suspectedLocations = []
+            }
+        }
     }
 
     // MARK: - Fetch Status Banner
@@ -372,8 +379,10 @@ struct CameraMapView: View {
     #endif
 
     @MainActor
+    /// Loads the ALPRWatch file only while "Show Suspected Locations" is on,
+    /// as PRIVACY.md promises; with it off the app never contacts ALPRWatch.
     private func loadSuspectedLocations() async {
-        guard !isLoadingSuspectedLocations else { return }
+        guard showSuspectedLocations, !isLoadingSuspectedLocations else { return }
         isLoadingSuspectedLocations = true
         defer { isLoadingSuspectedLocations = false }
 
