@@ -34,6 +34,12 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         let coordinate: CLLocationCoordinate2D
     }
 
+    /// Why the latest reroute was asked for: the car tells its own
+    /// navigation (`CPRerouteReason`).
+    enum RerouteCause: Sendable {
+        case leftRoute, avoidanceChanged
+    }
+
     struct RerouteInfo: Sendable {
         let avoidedCount: Int
         let totalCount: Int
@@ -76,6 +82,12 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     @ObservationIgnored private var announcedArrival = false
     @ObservationIgnored private var namesPlannedStep: Int?
     @ObservationIgnored private var speechRouteID = UUID()
+    /// What this trip's reroutes plan at; read by the route provider.
+    @ObservationIgnored private var rerouteAvoidance = RerouteAvoidance(RoutePlanOptions.defaultAvoidanceLevel)
+    @ObservationIgnored private var avoidanceTask: Task<Void, Never>?
+    /// A level change arrived while a reroute was in flight; it replans
+    /// when that one ends.
+    @ObservationIgnored private var avoidanceReroutePending = false
 
     private(set) var isActive = false
     private(set) var isStarting = false
@@ -100,6 +112,11 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     private(set) var voiceMode = TripVoiceMode.all
     var isMuted: Bool { voiceMode == .muted }
 
+    /// The camera avoidance level this trip routes at: the stored level when
+    /// it started, or the one picked since (`setAvoidanceLevel`).
+    private(set) var avoidanceLevel = RoutePlanOptions.defaultAvoidanceLevel
+    @ObservationIgnored private(set) var rerouteCause = RerouteCause.leftRoute
+
     #if DEBUG
     /// Replays the route through `SimulatedLocationProvider` instead of taking
     /// real fixes, so step advance and deviation can be exercised on
@@ -108,6 +125,9 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     /// Local synthetic integration tests bypass the native route re-issue,
     /// never guidance, scheduling, simulation or playback.
     var debugNavigationResponse: Data?
+    /// Tests stand in for the on-device route provider, which needs the
+    /// engine's tiles; the provider gets the trip's reroute level.
+    var debugRouteProvider: ((RerouteAvoidance) -> any CustomRouteProvider)?
     @ObservationIgnored private var simulatedProvider: DebugDriveLocationProvider?
     #endif
 
@@ -155,6 +175,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
 
         let options = RoutePlanOptions.fromDefaults()
         voiceCosting = options.costing
+        let avoidance = RerouteAvoidance(options.avoidanceLevel)
         announcedArrival = false
         do {
             let response: Data
@@ -168,9 +189,10 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
                 throw NavigationError.noRouteInResponse
             }
 
-            let provider = FlckdRouteProvider(
+            var provider: any CustomRouteProvider = FlckdRouteProvider(
                 routing: routingService,
                 options: options,
+                avoidance: avoidance,
                 cameras: { [weak self] bounds in
                     await self?.cameras(in: bounds) ?? []
                 },
@@ -178,6 +200,9 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
                     Task { @MainActor in self?.recordPlan(result) }
                 }
             )
+            #if DEBUG
+            if let debugRouteProvider { provider = debugRouteProvider(avoidance) }
+            #endif
 
             let locationProvider: LocationProviding
             #if DEBUG
@@ -205,6 +230,8 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
             core.delegate = self
             self.core = core
             voiceMode = .all
+            rerouteAvoidance = avoidance
+            avoidanceLevel = options.avoidanceLevel
             mirrorState(of: core)
 
             try core.startNavigation(route: route)
@@ -253,6 +280,9 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     private func teardown(preserveArrivalPrompt: Bool = false) {
         signalTask?.cancel()
         signalTask = nil
+        avoidanceTask?.cancel()
+        avoidanceTask = nil
+        avoidanceReroutePending = false
         signalGeneration = UUID()
         routeSignals = RouteSignals()
         promptSchedule.reset()
@@ -298,6 +328,14 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         VoicePromptPlayer.shared.updateContext(voiceContext)
     }
 
+    /// Picks the trip's voice mode directly (the car's options panel); the
+    /// voice buttons show the same state.
+    func setVoiceMode(_ mode: TripVoiceMode) {
+        guard isActive, mode != voiceMode else { return }
+        voiceMode = mode
+        VoicePromptPlayer.shared.updateContext(voiceContext)
+    }
+
     func setVoiceGuidance(enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: Self.voiceGuidanceKey)
         VoicePromptPlayer.shared.settingsDidChange()
@@ -305,6 +343,59 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
 
     private var voiceContext: VoicePlaybackContext {
         VoicePlaybackContext(navigating: isActive || isStarting, voiceMode: voiceMode)
+    }
+
+    // MARK: - Avoidance
+
+    /// Stores `level` where the phone's slider keeps it, as the car's trip
+    /// preview does, and replans the trip from where the car is at that
+    /// level now, as a reroute: same provider, chime, "new route" prompt and
+    /// reroute count. Every later reroute plans at it too. Nothing happens
+    /// if the trip already routes at `level`.
+    func setAvoidanceLevel(_ level: AvoidanceLevel) {
+        guard isActive, level != avoidanceLevel else { return }
+        UserDefaults.standard.set(level.rawValue, forKey: RoutePlanOptions.avoidanceLevelKey)
+        avoidanceLevel = level
+        rerouteAvoidance.set(level)
+        rerouteForAvoidance()
+    }
+
+    /// Ferrostar has no call to reroute on demand, so this asks the core for
+    /// routes the way its own deviation handling does
+    /// (`getRoutes(initialLocation:waypoints:)`, which also keeps Ferrostar
+    /// from starting a reroute of its own meanwhile) and hands them to the
+    /// same acceptance path. A reroute already in flight finishes first, as
+    /// it may have read the old level; this one follows it. One request runs
+    /// at a time, so a second change during it replans once more after.
+    private func rerouteForAvoidance() {
+        guard isActive, let core else { return }
+        // Ferrostar's own reroutes come through `correctiveAction`, which
+        // sets this flag before they start, and its outcome clears it.
+        guard !isRerouting else {
+            avoidanceReroutePending = true
+            return
+        }
+        guard let location = state?.preferredUserLocation,
+              let waypoints = state?.remainingWaypoints, !waypoints.isEmpty else { return }
+        let coreID = ObjectIdentifier(core)
+        rerouteCause = .avoidanceChanged
+        setRerouting(true)
+        rerouteFailed = false
+        avoidanceTask = Task { [weak self] in
+            do {
+                let routes = try await core.getRoutes(initialLocation: location, waypoints: waypoints)
+                guard !Task.isCancelled else { return }
+                self?.acceptReroute(routes, from: coreID)
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                // The on-device provider has already said so through
+                // `recordPlan`; a provider that didn't is covered here.
+                // Guidance carries on along the old route.
+                Self.log.error("avoidance reroute failed: \(error.localizedDescription, privacy: .public)")
+                self.rerouteFailed = true
+                self.setRerouting(false)
+            }
+        }
     }
 
     // MARK: - State Mirroring
@@ -550,6 +641,11 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         if rerouting { RoutingCue.shared.rerouteStarted() }
         let liveActivityManager = liveActivityManager
         Task { await liveActivityManager.setNavigationRerouting(rerouting) }
+        if !rerouting, avoidanceReroutePending {
+            avoidanceReroutePending = false
+            // After the route just accepted (or kept) is mirrored.
+            Task { @MainActor [weak self] in self?.rerouteForAvoidance() }
+        }
     }
 
     // MARK: - FerrostarCoreDelegate
@@ -572,6 +668,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
             )
             if distance <= Self.arrivalRadiusMeters { return .doNothing }
         }
+        rerouteCause = .leftRoute
         setRerouting(true)
         rerouteFailed = false
         return .getNewRoutes(waypoints: waypoints)

@@ -472,14 +472,27 @@ The flow, start to finish:
 4. On deviation Ferrostar asks the delegate; the controller answers
    `.getNewRoutes` unless the car is within 100 m of the destination.
    `FlckdRouteProvider.getRoutes` runs the progressive-avoidance planner
-   from the current position and heading, at the avoidance level the trip
-   started with, against the cameras `CameraStore` holds for the corridor
-   plus the ones the preview was planned against, then re-issues the winner
-   as OSRM. The routing chime plays (below), the screen shows
-   "Rerouting…", then "New route avoids N of M cameras" with "Found a new
-   route that avoids cameras." spoken; the lock screen shows the spinner
-   too, and CarPlay the paused trip card (`pauseTrip(for: .rerouting)`,
-   whose text the system provides).
+   from the current position and heading, at the trip's avoidance level
+   (`RerouteAvoidance`, read on each reroute), against the cameras
+   `CameraStore` holds for the corridor plus the ones the preview was
+   planned against, then re-issues the winner as OSRM. The routing chime
+   plays (below), the screen shows "Rerouting…", then "New route avoids N
+   of M cameras" with "Found a new route that avoids cameras." spoken; the
+   lock screen shows the spinner too, and CarPlay the paused trip card
+   (`pauseTrip(for: .rerouting)`, whose text the system provides).
+
+   The trip's level is the stored one when guidance starts. Moving the
+   phone's slider mid-trip doesn't change it; picking a level in the car's
+   options panel does (`setAvoidanceLevel`): the level is stored where the
+   slider keeps it and the trip is rerouted from where the car is, at once.
+   Ferrostar has no call to reroute on demand, so the controller asks the
+   core for routes as its deviation handling does
+   (`getRoutes(initialLocation:waypoints:)`, from the snapped position to
+   the remaining waypoints, which also keeps Ferrostar from starting a
+   reroute of its own meanwhile) and accepts them through the same path:
+   chime, Live Activity spinner, "new route" prompt, reroute count. A
+   reroute already in flight may have read the old level, so a change
+   during one waits for it and then replans; one request runs at a time.
 5. On `.complete` the controller builds the trip summary, shows the arrival
     card, lets the final arrival utterance finish, and tears the session down: Live Activity turn cleared, location
    manager back to its idle distance filter and auto-pause, engine

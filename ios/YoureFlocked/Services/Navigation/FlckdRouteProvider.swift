@@ -1,6 +1,7 @@
 import CoreLocation
 import Foundation
 import os
+import Synchronization
 @preconcurrency import FerrostarCore
 @preconcurrency import FerrostarCoreFFI
 
@@ -39,6 +40,25 @@ struct RoutePlanOptions: Sendable {
     }
 }
 
+/// The avoidance level a trip's reroutes plan at. It starts as the stored
+/// level when guidance starts and changes only when the driver picks another
+/// level during the trip (the car's options panel). Moving the phone's slider
+/// mid-trip doesn't reach it, as before. The route provider reads it on every
+/// reroute, from Ferrostar's reroute task, so it is locked.
+final class RerouteAvoidance: Sendable {
+    private let stored: Mutex<AvoidanceLevel>
+
+    init(_ level: AvoidanceLevel) {
+        stored = Mutex(level)
+    }
+
+    var level: AvoidanceLevel { stored.withLock { $0 } }
+
+    func set(_ level: AvoidanceLevel) {
+        stored.withLock { $0 = level }
+    }
+}
+
 struct RoutePlanStats: Sendable {
     let avoidedCount: Int
     let totalCount: Int
@@ -63,20 +83,28 @@ final class FlckdRouteProvider: CustomRouteProvider, Sendable {
 
     private let routing: ValhallaRoutingService
     private let options: RoutePlanOptions
+    private let avoidance: RerouteAvoidance?
     private let cameras: @Sendable (BoundingBox) async -> [SurveillanceCamera]
     private let planned: @Sendable (Result<RoutePlanStats, Error>) -> Void
 
+    /// With `avoidance`, each reroute plans at its level at the time of
+    /// asking; without, at `options.avoidanceLevel`.
     init(
         routing: ValhallaRoutingService,
         options: RoutePlanOptions,
+        avoidance: RerouteAvoidance? = nil,
         cameras: @escaping @Sendable (BoundingBox) async -> [SurveillanceCamera],
         planned: @escaping @Sendable (Result<RoutePlanStats, Error>) -> Void
     ) {
         self.routing = routing
         self.options = options
+        self.avoidance = avoidance
         self.cameras = cameras
         self.planned = planned
     }
+
+    /// The level the next reroute plans at.
+    var avoidanceLevel: AvoidanceLevel { avoidance?.level ?? options.avoidanceLevel }
 
     /// Reports through `planned` on every exit, including the guard: that
     /// callback is how the session controller learns a reroute stopped being
@@ -90,6 +118,7 @@ final class FlckdRouteProvider: CustomRouteProvider, Sendable {
             let corridorCameras = await cameras(corridor)
 
             let heading = userLocation.courseOverGround.map { Double($0.degrees) }
+            let level = avoidanceLevel
             #if DEBUG
             // Ferrostar only asks this provider for reroutes; record each one
             // so a field report of a reroute past cameras has evidence.
@@ -99,7 +128,7 @@ final class FlckdRouteProvider: CustomRouteProvider, Sendable {
                 cameras: corridorCameras,
                 useFOV: options.useFOV,
                 costing: options.costing,
-                level: options.avoidanceLevel,
+                level: level,
                 heading: heading,
                 trigger: .reroute
             )
@@ -110,7 +139,7 @@ final class FlckdRouteProvider: CustomRouteProvider, Sendable {
                 cameras: corridorCameras,
                 useFOV: options.useFOV,
                 costing: options.costing,
-                level: options.avoidanceLevel,
+                level: level,
                 heading: heading
             )
             #endif
