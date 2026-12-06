@@ -281,4 +281,30 @@ final class CarPlayIdleFeedTests: XCTestCase {
         XCTAssertEqual(covered.first?.span.latitudeDelta, 0.3)
         feed.stop()
     }
+
+    /// A previewed route marks its own cameras, so the map can draw the
+    /// others dimmer; without a route nothing is marked.
+    func testAPreviewMarksItsRoutesCameras() async {
+        let session = NavigationSessionController(
+            locationManager: LocationManager(), cameraStore: CameraStore(), proximityEngine: ProximityAlertEngine(),
+            liveActivityManager: LiveActivityManager(activityRequestsEnabled: false), routingService: ValhallaRoutingService())
+        let preview = CarPlayPreviewRoute()
+        let feed = CarPlayMapFeed(session: session, location: { fix() }, cameras: { [] }, voiceEnabled: { true },
+                                  idleCameras: { _ in [camera(1), camera(2)] }, preview: preview)
+        var snapshots: [NavigationSnapshot] = []
+        var expectation = XCTestExpectation(description: "start")
+        feed.start { snapshot in
+            snapshots.append(snapshot)
+            expectation.fulfill()
+        }
+        XCTAssertNil(snapshots.last?.cameraMarks)
+
+        expectation = XCTestExpectation(description: "preview")
+        preview.show(.init(coordinates: [fix().coordinate, fix(east: 1_000).coordinate], destination: nil,
+                           destinationName: "Test", cameras: [camera(2)], routeCameraIDs: [2]))
+        await fulfillment(of: [expectation], timeout: 5)
+        XCTAssertEqual(snapshots.last?.cameraMarks, RouteCameraMarks(route: [2]))
+        XCTAssertEqual(CameraMarkerRelevance.of(1, marks: snapshots.last?.cameraMarks), .offRoute)
+        feed.stop()
+    }
 }

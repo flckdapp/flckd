@@ -117,6 +117,8 @@ import UIKit
     private var cameraAnnotations: [MKPointAnnotation] = []
     private var cameraAnnotationsByID: [Int64: MKPointAnnotation] = [:]
     private var cameraModels: [ObjectIdentifier: SurveillanceCamera] = [:]
+    /// The route shown's cameras and those passed, for marker styles.
+    private var cameraMarks: RouteCameraMarks?
     private var geometry: [CLLocationCoordinate2D] = []
     private var destination: MKPointAnnotation?
     private var heading = 0.0
@@ -287,6 +289,17 @@ import UIKit
             angles[camera.id] = ((direction + turned).truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
         }
         return angles
+    }
+
+    /// Each drawn camera marker's opacity and scale, and which view draws
+    /// it, by camera ID. For tests.
+    var cameraMarkerAppearance: [Int64: (alpha: Double, scale: Double, view: ObjectIdentifier)] {
+        var result: [Int64: (alpha: Double, scale: Double, view: ObjectIdentifier)] = [:]
+        for (key, host) in cameraHosts {
+            guard let camera = cameraModels[key], let marker = host.view.superview else { continue }
+            result[camera.id] = (Double(host.view.alpha), Double(host.view.transform.a), ObjectIdentifier(marker))
+        }
+        return result
     }
 
     /// The MapKit view's frame in this controller's view.
@@ -611,6 +624,11 @@ import UIKit
             replaceCameras(with: snapshot.cameras)
             if configuration.camerasInView { scheduleCull(force: true) }
         }
+        if snapshot.cameraMarks != cameraMarks {
+            let previous = cameraMarks
+            cameraMarks = snapshot.cameraMarks
+            restyleCameras(from: previous)
+        }
         if !configuration.camerasInView, let here = snapshot.userLocation?.coordinates.clLocationCoordinate2D,
            annotationCenter.map({ NavigationMotion.distance($0, here) >= 1000 }) ?? true {
             annotationCenter = here
@@ -688,6 +706,28 @@ import UIKit
         }
         cameraAnnotations = Array(cameraAnnotationsByID.values)
         annotationCenter = nil
+    }
+
+    /// Restyles the markers whose relevance changed, in place: the same
+    /// annotation and view, a new opacity, scale and z priority. Runs when
+    /// the route or the passed set changes, never per frame, and rebuilds no
+    /// marker (annotation churn once starved the main actor).
+    private func restyleCameras(from previous: RouteCameraMarks?) {
+        for (key, host) in cameraHosts {
+            guard let camera = cameraModels[key], let marker = host.view.superview as? MKAnnotationView else { continue }
+            let next = CameraMarkerRelevance.of(camera.id, marks: cameraMarks)
+            guard next != CameraMarkerRelevance.of(camera.id, marks: previous) else { continue }
+            Self.style(marker, content: host.view, next)
+        }
+    }
+
+    /// The route's cameras keep the full marker; others are smaller and
+    /// dimmer, and passed ones fade. The scale goes on the drawing inside the
+    /// marker view, whose own transform is the turn against the map's heading.
+    private static func style(_ marker: MKAnnotationView, content: UIView, _ relevance: CameraMarkerRelevance) {
+        content.alpha = relevance.alpha
+        content.transform = CGAffineTransform(scaleX: relevance.scale, y: relevance.scale)
+        marker.zPriority = MKAnnotationViewZPriority(rawValue: relevance.zPriority)
     }
 
     // MARK: - Cameras In View
@@ -885,6 +925,7 @@ import UIKit
             // heading changes, so on a steady heading a new marker would
             // otherwise be drawn as if the map were north-up.
             Self.orient(view, heading: mapView.camera.heading)
+            Self.style(view, content: host.view, CameraMarkerRelevance.of(camera.id, marks: cameraMarks))
             return view
         }
         let view = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: "destination")

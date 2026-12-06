@@ -23,6 +23,9 @@ struct NavigationSnapshot {
     var destinationName: String = "Destination"
     var destinationCoordinate: CLLocationCoordinate2D?
     var cameras: [SurveillanceCamera] = []
+    /// The cameras on the route shown and those the car has passed, for
+    /// marker styles; nil with no route (every marker in the usual style).
+    var cameraMarks: RouteCameraMarks?
     var status: NavigationStatus = .quiet
     var voiceMode: TripVoiceMode = .all
     var voiceEnabled: Bool = true
@@ -66,6 +69,7 @@ extension NavigationSnapshot {
             destinationName: session.destination?.name ?? "Destination",
             destinationCoordinate: session.destination?.coordinate,
             cameras: cameras,
+            cameraMarks: session.routeCameraProgress.marks,
             status: Self.status(of: session, showsRerouteResult: showsRerouteResult),
             voiceMode: session.voiceMode,
             voiceEnabled: voiceEnabled

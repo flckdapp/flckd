@@ -17,6 +17,9 @@ final class CarPlayPreviewRoute {
         var destination: CLLocationCoordinate2D?
         var destinationName: String
         var cameras: [SurveillanceCamera]
+        /// The route's cameras by the route-count rule, after the camera
+        /// filter, which the map draws as on the route. Nil: no styling.
+        var routeCameraIDs: Set<Int64>? = nil
     }
 
     /// The one the car's main screen shows and the Dashboard's map reads.
@@ -37,6 +40,7 @@ final class CarPlayPreviewRoute {
         snapshot.remainingGeometry = drawing.coordinates
         snapshot.destinationCoordinate = drawing.destination
         snapshot.destinationName = drawing.destinationName
+        snapshot.cameraMarks = drawing.routeCameraIDs.map { RouteCameraMarks(route: $0) }
     }
 }
 
@@ -346,7 +350,8 @@ final class CarPlayTripFlow {
         previewRoute.show(.init(coordinates: choice.plan.route.coordinates,
                                 destination: planner.destination?.location.coordinate,
                                 destinationName: planner.destination?.name ?? "Destination",
-                                cameras: choice.cameras.filter(filter.allows)))
+                                cameras: choice.cameras.filter(filter.allows),
+                                routeCameraIDs: Set(choice.exposedCameras.filter(filter.allows).map(\.id))))
         let units = DistanceUnits.selected()
         mapTemplate.updateEstimates(estimates(for: choice, units: units), for: trip)
         onChange?()

@@ -1101,6 +1101,24 @@ shows during guidance, at the follow camera's zoom, where that already
 covers the view and the route's cameras near the car are the ones that
 matter.
 
+Markers are styled by relevance to the route shown
+(`NavigationSnapshot.cameraMarks`, `CameraMarkerRelevance`). With no route
+every marker has its usual look. With a route, its cameras by the
+route-count rule keep that look and draw above the rest; other cameras are
+drawn at 70% size and 45% opacity, and cameras the car has passed fade to
+30% at 85% size. During guidance the marks come from `RouteCameraTracker`;
+for a trip preview, from the selected choice's counted cameras, so the
+cameras that stand out are the ones in the choice's count. A change of
+route or of the passed set restyles the marker views already on the map in
+place (opacity and scale on the drawing inside the view, whose own
+transform stays the turn against the map's heading, and MapKit's z
+priority); new markers are styled when made, as they are turned when made.
+Nothing is rebuilt and nothing runs per frame. This applies to the car's
+main map and the Dashboard's, and to the phone's driving screen, which is
+the same controller fed by the same snapshot builder: its markers include
+the planner's corridor cameras off the route, which dim the same way, so the
+two screens agree on which cameras matter.
+
 Loading follows the view too, as on the phone: each reconcile passes the
 region to `CarPlayIdleCameras`, which asks the store for the region's
 coverage area (the phone's: scaled with the span, at least the fetch radius
