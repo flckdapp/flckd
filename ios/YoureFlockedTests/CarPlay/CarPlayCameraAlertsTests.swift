@@ -141,7 +141,7 @@ final class CarPlayNavigationAlertsTests: XCTestCase {
 
     private let arrival = CarPlayGuidanceSession.arrivalContent(
         destinationName: "Test Destination",
-        summary: .init(duration: 600, distanceMeters: 8_000, camerasEncountered: 2, alprCount: 2, speedCount: 0,
+        summary: .init(duration: 600, distanceMeters: 8_000, camerasEncountered: 2, camerasAvoided: 5, alprCount: 2, speedCount: 0,
                        otherCount: 0, rerouteCount: 1))
     private let locationOff = CarPlayCameraAlerts.locationOffContent
 

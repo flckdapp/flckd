@@ -94,9 +94,23 @@ struct TripSummaryView: View {
             HStack(spacing: 8) {
                 Image(systemName: summary.camerasEncountered == 0 ? "checkmark.shield.fill" : "eye.fill")
                     .foregroundStyle(summary.camerasEncountered == 0 ? NavigationPalette.accent : .orange)
-                Text(camerasHeadline)
+                Text(summary.camerasHeadline)
                     .font(.subheadline.weight(.semibold))
                     .multilineTextAlignment(.center)
+            }
+
+            if let avoided = summary.avoidedText {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.caption)
+                        .foregroundStyle(NavigationPalette.accent)
+                    Text(avoided)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(summary.avoidedAccessibilityLabel ?? avoided)
+                .accessibilityIdentifier("trip-summary-avoided")
             }
 
             if !typeCounts.isEmpty {
@@ -147,14 +161,6 @@ struct TripSummaryView: View {
 
     // MARK: - Content
 
-    private var camerasHeadline: String {
-        switch summary.camerasEncountered {
-        case 0: return "No cameras could see you"
-        case 1: return "1 camera could see you"
-        default: return "\(summary.camerasEncountered) cameras could see you"
-        }
-    }
-
     /// The breakdown the engine counted, in the order the map legend uses.
     /// `otherCount` covers everything that is neither a plate reader nor a
     /// speed camera, so it borrows the generic camera symbol.
@@ -164,6 +170,34 @@ struct TripSummaryView: View {
             (.speedCamera, summary.speedCount),
             (.camera, summary.otherCount),
         ].filter { $0.count > 0 }
+    }
+}
+
+// MARK: - Wording
+
+/// The card's camera lines, shared with the car's arrival alert so both say
+/// the same thing with the same numbers.
+extension NavigationSessionController.TripSummary {
+
+    var camerasHeadline: String {
+        switch camerasEncountered {
+        case ...0: return "No cameras could see you"
+        case 1: return "1 camera could see you"
+        default: return "\(camerasEncountered) cameras could see you"
+        }
+    }
+
+    /// "12 avoided"; nil when none were (`TripAvoidance`).
+    var avoidedText: String? {
+        camerasAvoided > 0 ? "\(camerasAvoided) avoided" : nil
+    }
+
+    var avoidedAccessibilityLabel: String? {
+        switch camerasAvoided {
+        case ...0: return nil
+        case 1: return "1 camera near your route avoided"
+        default: return "\(camerasAvoided) cameras near your route avoided"
+        }
     }
 }
 
@@ -179,6 +213,7 @@ struct TripSummaryView: View {
                 duration: 28 * 60 + 40,
                 distanceMeters: 23_400,
                 camerasEncountered: 5,
+                camerasAvoided: 12,
                 alprCount: 3,
                 speedCount: 1,
                 otherCount: 1,
@@ -199,6 +234,7 @@ struct TripSummaryView: View {
                 duration: 72 * 60,
                 distanceMeters: 86_000,
                 camerasEncountered: 0,
+                camerasAvoided: 8,
                 alprCount: 0,
                 speedCount: 0,
                 otherCount: 0,

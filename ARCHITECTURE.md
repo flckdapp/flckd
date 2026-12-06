@@ -516,6 +516,25 @@ The flow, start to finish:
    manager back to its idle distance filter and auto-pause, engine
    keep-alive released. The same teardown runs on End and on a failed start.
 
+   The card's "N cameras could see you" is the trip's encounter tally
+   (cameras passed on the route by the "can see us" rule, after the camera
+   filter). Its "N avoided" (`TripAvoidance`) starts from the number the
+   route card and trip preview showed: their "Avoids N of M" counts the
+   cameras in the planner's corridor, the start-to-destination box padded by
+   5 km. When guidance starts the controller takes that corridor from the
+   trip's planning cameras, after the camera filter, and at arrival a
+   corridor camera is avoided if it never saw the car. So the two numbers
+   never share a camera, and a reroute is just part of the drive: one that
+   takes the car past a corridor camera moves it from avoided to seen, and
+   cameras met outside the corridor count only as seen. The corridor isn't
+   widened by cameras fetched for reroutes, so the number answers "of the
+   cameras near my route when I set off, how many never saw me". Even on
+   the previewed route it can differ a little from the preview's N: the
+   preview counts by the route-count rule (`RouteCameraCount`), the tally
+   by the speech rule (`CameraObservability`), and the two can disagree at
+   the margins. The summary is held in memory for the card only and is
+   never encoded or stored.
+
 Voice timing is app-owned. `GuidancePromptSchedule` consumes Ferrostar's
 `TripProgress.distanceToNextManeuver` on every location-driven state update,
 not Valhalla's `voiceInstructions` triggers. It deduplicates by accepted-route
@@ -1320,11 +1339,12 @@ The patterns are other apps', named where they come from:
 - Arrival: Organic Maps' navigation alert naming the destination
   ("Arrived at …", then "Arrived"), with Done, and the map back to
   browsing; shown through `CarPlayNavigationAlerts` (below). The subtitle is
-  the phone's arrival card (`TripSummary`) in its words, longest variant
-  first: "3 cameras could see you · 2 reroutes · 24 min · 18 mi", then
-  fewer facts down to the cameras alone. Reroutes are left out when there
-  were none, and the card's per-type breakdown stays on the phone. The trip
-  summary holds no count of cameras avoided, so the car doesn't show one.
+  the phone's arrival card (`TripSummary`) in its words and numbers,
+  longest variant first: "3 cameras could see you · 12 avoided · 2 reroutes
+  · 24 min · 18 mi", then fewer facts down to the cameras alone. Avoided and
+  reroutes are left out when there were none, and the card's per-type
+  breakdown stays on the phone. The camera wording is the card's own
+  (`TripSummary.camerasHeadline`, `avoidedText`), so the two can't differ.
 - Maneuvers show as banners over other apps (`shouldShowNotificationFor`,
   `shouldUpdateNotificationFor`); the lane strip doesn't.
 - The guidance card and trip estimates are white and light by day, black

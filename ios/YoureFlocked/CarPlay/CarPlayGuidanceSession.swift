@@ -357,11 +357,12 @@ final class CarPlayGuidanceSession {
 
     /// The title names the destination ("Arrived at …", then "Arrived"
     /// where space is short). The subtitle carries the phone's arrival card
-    /// (`TripSummaryView`) in its words, most important first, longest
-    /// variant first: "3 cameras could see you · 2 reroutes · 24 min ·
-    /// 18 mi", then fewer facts, down to the cameras alone. Reroutes are
-    /// left out when there were none; the card's per-type breakdown is left
-    /// to the phone.
+    /// (`TripSummaryView`) in its words and numbers, most important first,
+    /// longest variant first: "3 cameras could see you · 12 avoided · 2
+    /// reroutes · 24 min · 18 mi", then fewer facts, down to the cameras
+    /// alone. Avoided and reroutes are left out when there were none, as the
+    /// card leaves out "avoided"; the card's per-type breakdown is left to
+    /// the phone.
     static func arrivalContent(destinationName: String?, summary: NavigationSessionController.TripSummary? = nil,
                                useMetric: Bool = false) -> CarPlayNavigationAlerts.Content {
         let name = destinationName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -372,7 +373,8 @@ final class CarPlayGuidanceSession {
 
     static func arrivalSubtitles(_ summary: NavigationSessionController.TripSummary, useMetric: Bool) -> [String] {
         let format = NavigationFormat(useMetric: useMetric)
-        var facts = [camerasSawYou(summary.camerasEncountered)]
+        var facts = [summary.camerasHeadline]
+        if let avoided = summary.avoidedText { facts.append(avoided) }
         switch summary.rerouteCount {
         case ...0: break
         case 1: facts.append("1 reroute")
@@ -381,15 +383,6 @@ final class CarPlayGuidanceSession {
         facts.append(format.duration(summary.duration))
         facts.append(format.distance(summary.distanceMeters))
         return stride(from: facts.count, to: 0, by: -1).map { facts.prefix($0).joined(separator: " · ") }
-    }
-
-    /// The phone card's headline.
-    static func camerasSawYou(_ count: Int) -> String {
-        switch count {
-        case ...0: return "No cameras could see you"
-        case 1: return "1 camera could see you"
-        default: return "\(count) cameras could see you"
-        }
     }
 
     // MARK: - Trip

@@ -52,6 +52,9 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         let duration: TimeInterval
         let distanceMeters: Double
         let camerasEncountered: Int
+        /// Cameras near the route when the trip started that never saw the
+        /// car (`TripAvoidance`). Never also in `camerasEncountered`.
+        let camerasAvoided: Int
         let alprCount: Int
         let speedCount: Int
         let otherCount: Int
@@ -74,6 +77,9 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     @ObservationIgnored private var plannedDistanceMeters: Double = 0
     @ObservationIgnored private(set) var rerouteCount = 0
     @ObservationIgnored private var routeCameras: [SurveillanceCamera] = []
+    /// The cameras the trip's "Avoids N of M" counted at the start
+    /// (`TripAvoidance.corridor`); fixed for the trip.
+    @ObservationIgnored private var corridorCameraIDs = Set<Int64>()
     @ObservationIgnored private var promptSchedule = GuidancePromptSchedule()
     @ObservationIgnored private var routeSignals = RouteSignals()
     @ObservationIgnored private var signalTask: Task<Void, Never>?
@@ -185,6 +191,9 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         rerouteFailed = false
         rerouteCount = 0
         self.routeCameras = routeCameras
+        corridorCameraIDs = TripAvoidance.corridor(
+            cameras: routeCameras, from: plan.route.coordinates.first ?? destination.coordinate, to: destination.coordinate,
+            filter: .fromDefaults())
 
         let options = RoutePlanOptions.fromDefaults()
         voiceCosting = options.costing
@@ -333,6 +342,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         statsAtStart = nil
         plannedDistanceMeters = 0
         routeCameras = []
+        corridorCameraIDs = []
     }
 
     // MARK: - Voice
@@ -653,6 +663,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
             duration: now.timeIntervalSince(startedAt ?? now),
             distanceMeters: max(0, plannedDistanceMeters - remaining),
             camerasEncountered: max(0, stats.totalCount - before.totalCount),
+            camerasAvoided: TripAvoidance.avoided(corridor: corridorCameraIDs, sawCar: stats.encounteredCameraIDs),
             alprCount: max(0, stats.alprCount - before.alprCount),
             speedCount: max(0, stats.speedCount - before.speedCount),
             otherCount: max(0, stats.otherCount - before.otherCount),
@@ -810,5 +821,32 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
             Self.log.error("reroute could not start: \(error.localizedDescription, privacy: .public)")
             rerouteFailed = true
         }
+    }
+}
+
+/// The arrival summary's "N avoided".
+///
+/// The route card and trip preview say "Avoids N of M": M is the cameras in
+/// the planner's corridor (the start-to-destination box padded by
+/// `ValhallaRoutingService.corridorBufferKm`), N those the route doesn't
+/// pass. At arrival the same corridor, as it stood when the trip started,
+/// after the camera filter, is compared with what actually happened: a
+/// corridor camera is avoided if it never saw the car, by the tally the
+/// summary's "N cameras could see you" counts. So the two numbers never
+/// share a camera, and reroutes are simply part of the drive: a reroute
+/// past a corridor camera moves it from avoided to "could see you", and
+/// cameras met outside the corridor count only as seen. The corridor isn't
+/// widened by cameras fetched for reroutes, so the number answers "of the
+/// cameras near my route when I set off, how many never saw me".
+enum TripAvoidance {
+
+    static func corridor(cameras: [SurveillanceCamera], from start: CLLocationCoordinate2D,
+                         to end: CLLocationCoordinate2D, filter: CameraTypeFilter) -> Set<Int64> {
+        let box = FlckdRouteProvider.corridorBounds(from: start, to: end)
+        return Set(cameras.filter { box.contains($0.coordinate) && filter.allows($0) }.map(\.id))
+    }
+
+    static func avoided(corridor: Set<Int64>, sawCar: Set<Int64>) -> Int {
+        corridor.subtracting(sawCar).count
     }
 }
