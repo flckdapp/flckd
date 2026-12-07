@@ -701,6 +701,13 @@ the largest alert radius between refetches. Live
 distances (to a camera, to a turn, remaining) are formatted separately and do
 not use these scales.
 
+**Leaving the radius.** The banner stays for an eight-second grace after
+the car leaves the exit radius (1.2 times the alert radius), updating its
+distance, so it doesn't flicker at the edge. A fix more than twice the exit
+radius away clears it at once: that isn't the car easing out of range but a
+jump, such as the real fix a simulated drive restores when it ends, or a
+coarse fix, and the banner showed it as a camera miles away.
+
 **Alert settings.** Camera Filters (ALPR only, speed, generic) decide what the
 user sees and hears: `CameraTypeFilter.allows(_:)` gates the map markers and,
 in `ProximityAlertEngine`, the nearby list, the exit-radius hysteresis list

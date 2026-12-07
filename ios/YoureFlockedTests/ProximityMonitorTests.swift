@@ -93,6 +93,21 @@ final class ProximityMonitorTests: XCTestCase {
         XCTAssertEqual(spy.passes, 2)
     }
 
+    /// Leaving the radius keeps the banner for its grace period, but a fix
+    /// far past it (the real fix a simulated drive restores, a coarse fix)
+    /// clears it at once rather than showing a camera miles away.
+    @MainActor
+    func testAFixFarPastTheRadiusClearsTheBannerAtOnce() {
+        let (manager, engine, _, monitor) = setUpMonitor()
+        manager.ingest(fix(0))
+        XCTAssertEqual(engine.activeAlert?.cameraID, 1)
+        manager.ingest(fix(200))
+        XCTAssertEqual(engine.activeAlert?.cameraID, 1, "160 m: past the 120 m exit radius, inside its grace")
+        manager.ingest(fix(7_000))
+        XCTAssertNil(engine.activeAlert, "miles away: gone at once")
+        withExtendedLifetime(monitor) {}
+    }
+
     #if DEBUG
     @MainActor
     func testSimulatedDriveFixesRunDetectionOnceAndNeverEchoIntoGuidance() {
@@ -114,6 +129,7 @@ final class ProximityMonitorTests: XCTestCase {
 
         manager.endSimulatedSource(token)
         XCTAssertEqual(spy.passes, 3, "the restored real fix is checked once")
+        XCTAssertNil(engine.activeAlert, "the real fix is 560 m from the camera: the banner doesn't linger at that distance")
         XCTAssertEqual(guidanceFixes, 1)
         withExtendedLifetime(monitor) {}
     }

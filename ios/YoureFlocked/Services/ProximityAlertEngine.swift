@@ -246,6 +246,9 @@ final class ProximityAlertEngine {
     /// Hysteresis: exit radius is 20% larger than enter radius to prevent flicker at boundary.
     private let exitRadiusMultiplier: Double = 1.2
 
+    /// Beyond this many exit radii the banner goes at once, without grace.
+    private let farJumpMultiplier: Double = 2
+
     /// Grace period (seconds) after exiting radius before dismissing the banner.
     private let exitGraceDuration: TimeInterval = 8.0
 
@@ -405,6 +408,16 @@ final class ProximityAlertEngine {
                     activeAlert?.relativeBearing = normalizedRelBearing
                     activeAlert?.relativeDirection = direction
                 }
+            } else if let camera = activeAlert?.camera,
+                      location.distance(from: CLLocation(latitude: camera.latitude, longitude: camera.longitude))
+                        > exitRadius * farJumpMultiplier {
+                // A fix far past the radius isn't the car easing out of range:
+                // a simulated drive ending restores the real fix, which can be
+                // miles away, and a coarse fix can land far off. The banner
+                // goes at once instead of showing that distance for the grace
+                // period ("ALPR · 4.5 mi" after a trip).
+                cancelExitGrace()
+                activeAlert = nil
             } else {
                 // Beyond exit radius: keep updating distance while grace is active.
                 if let camera = activeAlert?.camera {
