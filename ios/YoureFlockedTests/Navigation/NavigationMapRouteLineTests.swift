@@ -141,14 +141,21 @@ final class NavigationMapRouteLineTests: XCTestCase {
     }
 
     /// The camera stretches drawn over the line get the same shaping.
-    func testCameraStretchesAreShapedLikeTheLine() {
+    func testCameraStretchesAreShapedLikeTheLine() async throws {
         let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
         defer { controller.stop() }
         controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
         var snapshot = guided(valhallaTurn, car: at(east: 0, north: -320))
         let stretch = Array(valhallaTurn[3...7])
-        snapshot.cameraStretches = RouteCameraStretches(lines: [stretch])
+        // A stretch is drawn with its camera's marker, so the camera is on the map.
+        let watcher = valhallaTurn[5]
+        snapshot.cameras = [SurveillanceCamera(osmID: 1, latitude: watcher.latitude, longitude: watcher.longitude,
+                                               tags: ["surveillance:type": "ALPR"])]
+        snapshot.cameraStretches = RouteCameraStretches(segments: [.init(cameraID: 1, line: stretch)])
         controller.update(snapshot)
+        for _ in 0..<40 where controller.routeOverlayCoordinates(title: NavigationMapController.cameraStretchTitle).isEmpty {
+            try await Task.sleep(for: .milliseconds(100))
+        }
         let drawn = controller.routeOverlayCoordinates(title: NavigationMapController.cameraStretchTitle)
         XCTAssertEqual(drawn.count, 1)
         XCTAssertEqual(drawn.first?.count, RouteLineShape.drawable(stretch).count)

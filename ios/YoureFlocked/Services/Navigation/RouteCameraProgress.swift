@@ -92,13 +92,14 @@ struct RouteCameraProgress: Sendable, Equatable {
 
     var passedIDs: Set<Int64> { Set(cameras.prefix(passedCount).map(\.id)) }
 
-    /// The stretches still to drive past: those of the cameras not yet
-    /// passed that end ahead of the car, joined where they overlap. A passed
-    /// camera's stretches drop out.
-    var stretchesAhead: [RouteCameraCount.Stretch] {
-        RouteCameraCount.joined(cameras.dropFirst(passedCount).flatMap { camera in
-            camera.stretches.filter { $0.end >= traveled }
-        })
+    /// The stretches still to drive past, by camera: those of the cameras
+    /// not yet passed that end ahead of the car. A passed camera's
+    /// stretches drop out.
+    var stretchesAhead: [(id: Int64, stretches: [RouteCameraCount.Stretch])] {
+        cameras.dropFirst(passedCount).compactMap { camera in
+            let ahead = camera.stretches.filter { $0.end >= traveled }
+            return ahead.isEmpty ? nil : (camera.id, ahead)
+        }
     }
 
     var marks: RouteCameraMarks { RouteCameraMarks(route: ids, passed: passedIDs) }
@@ -160,26 +161,51 @@ struct RouteGeometry: Sendable {
     }
 }
 
-/// The parts of a route a camera can see, as lines a map draws over its
-/// route line: sub-polylines of the route's own geometry, one per joined
-/// stretch, with no connector between them.
+/// The parts of a route the cameras can see, as lines a map draws over its
+/// route line: sub-polylines of the route's own geometry, each tagged with
+/// the camera that sees it, with no connector between them. A map draws a
+/// camera's lines only while it draws that camera's marker, so no stretch is
+/// ever on screen without the camera it belongs to; that is why they are
+/// kept per camera rather than joined across cameras (they are opaque, so
+/// overlapping ones look the same).
 struct RouteCameraStretches: Equatable, Sendable {
     /// A stretch shorter than this (a single sample inside a narrow wedge)
     /// is widened to it around its middle, so it shows as a dash rather
     /// than a dot.
     static let minimumLength = 6.0
 
-    var lines: [[CLLocationCoordinate2D]]
+    struct Segment: Sendable {
+        let cameraID: Int64
+        let line: [CLLocationCoordinate2D]
+    }
 
-    static func make(geometry: RouteGeometry, stretches: [RouteCameraCount.Stretch]) -> Self {
-        let widened = stretches.map { stretch -> RouteCameraCount.Stretch in
-            guard stretch.end - stretch.start < minimumLength else { return stretch }
-            let middle = (stretch.start + stretch.end) / 2
-            return .init(start: middle - minimumLength / 2, end: middle + minimumLength / 2)
+    var segments: [Segment]
+
+    var lines: [[CLLocationCoordinate2D]] { segments.map(\.line) }
+
+    /// The lines of the cameras in `shown`.
+    func lines(for shown: Set<Int64>) -> [[CLLocationCoordinate2D]] {
+        segments.filter { shown.contains($0.cameraID) }.map(\.line)
+    }
+
+    /// Each camera's stretches, widened where short and joined where they
+    /// touch, cut out of `geometry`, in order along the route.
+    static func make(geometry: RouteGeometry,
+                     stretches: [(id: Int64, stretches: [RouteCameraCount.Stretch])]) -> Self {
+        let segments = stretches.flatMap { camera in
+            RouteCameraCount.joined(camera.stretches.map(widened)).map { stretch in
+                (start: stretch.start, segment: Segment(cameraID: camera.id, line: geometry.slice(from: stretch.start, to: stretch.end)))
+            }
         }
-        return Self(lines: RouteCameraCount.joined(widened)
-            .map { geometry.slice(from: $0.start, to: $0.end) }
-            .filter { $0.count > 1 })
+        return Self(segments: segments.filter { $0.segment.line.count > 1 }
+            .sorted { $0.start == $1.start ? $0.segment.cameraID < $1.segment.cameraID : $0.start < $1.start }
+            .map(\.segment))
+    }
+
+    private static func widened(_ stretch: RouteCameraCount.Stretch) -> RouteCameraCount.Stretch {
+        guard stretch.end - stretch.start < minimumLength else { return stretch }
+        let middle = (stretch.start + stretch.end) / 2
+        return .init(start: middle - minimumLength / 2, end: middle + minimumLength / 2)
     }
 
     /// Every stretch of `path` that `cameras` can see, for a route nobody
@@ -191,8 +217,9 @@ struct RouteCameraStretches: Equatable, Sendable {
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.lines.count == rhs.lines.count && zip(lhs.lines, rhs.lines).allSatisfy { a, b in
-            a.count == b.count && zip(a, b).allSatisfy { $0.latitude == $1.latitude && $0.longitude == $1.longitude }
+        lhs.segments.count == rhs.segments.count && zip(lhs.segments, rhs.segments).allSatisfy { a, b in
+            a.cameraID == b.cameraID && a.line.count == b.line.count
+                && zip(a.line, b.line).allSatisfy { $0.latitude == $1.latitude && $0.longitude == $1.longitude }
         }
     }
 }

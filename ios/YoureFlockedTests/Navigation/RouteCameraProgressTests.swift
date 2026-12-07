@@ -153,28 +153,34 @@ final class RouteCameraProgressTests: XCTestCase {
         XCTAssertEqual(geometry.slice(from: 0, to: leg).count, 2, "ending on a vertex adds it once")
     }
 
-    /// Overlapping stretches of two cameras become one line; a short one
-    /// is widened to a dash; separate ones stay separate.
-    func testStretchesBecomeJoinedLinesOnTheRoute() {
+    /// A camera's touching stretches become one line; a short one is
+    /// widened to a dash; each line keeps its camera, so overlapping
+    /// stretches of two cameras stay two lines, in order along the route.
+    func testStretchesBecomeLinesOnTheRoutePerCamera() {
         let geometry = RouteGeometry(corner)
         let stretches = RouteCameraStretches.make(geometry: geometry, stretches: [
-            .init(start: 20, end: 60), .init(start: 50, end: 90), .init(start: 300, end: 300),
+            (id: 7, stretches: [.init(start: 300, end: 300)]),
+            (id: 5, stretches: [.init(start: 20, end: 60), .init(start: 61, end: 70)]),
+            (id: 6, stretches: [.init(start: 50, end: 90)]),
         ])
-        XCTAssertEqual(stretches.lines.count, 2)
+        XCTAssertEqual(stretches.segments.map(\.cameraID), [5, 6, 7])
         XCTAssertEqual(CameraExposureGeometry.distance(corner[0], stretches.lines[0].first!), 20, accuracy: 0.1)
-        XCTAssertEqual(CameraExposureGeometry.distance(corner[0], stretches.lines[0].last!), 90, accuracy: 0.1)
-        let dash = stretches.lines[1]
+        XCTAssertEqual(CameraExposureGeometry.distance(corner[0], stretches.lines[0].last!), 70, accuracy: 0.1, "joined")
+        XCTAssertEqual(CameraExposureGeometry.distance(corner[0], stretches.lines[1].first!), 50, accuracy: 0.1)
+        let dash = stretches.lines[2]
         XCTAssertEqual(CameraExposureGeometry.distance(dash.first!, dash.last!), RouteCameraStretches.minimumLength, accuracy: 0.1)
-        XCTAssertEqual(stretches, RouteCameraStretches.make(geometry: geometry, stretches: [
-            .init(start: 20, end: 90), .init(start: 300, end: 300),
-        ]))
-        XCTAssertNotEqual(stretches, RouteCameraStretches(lines: []))
+        XCTAssertEqual(stretches.lines(for: [6, 7]).count, 2)
+        XCTAssertTrue(stretches.lines(for: []).isEmpty)
+        XCTAssertNotEqual(stretches, RouteCameraStretches(segments: []))
+        var renumbered = stretches
+        renumbered.segments[0] = .init(cameraID: 9, line: stretches.segments[0].line)
+        XCTAssertNotEqual(stretches, renumbered, "the camera is part of a segment")
     }
 
     /// The real cameras' stretches end up on the road the route drives.
     func testARoutesStretchesLieOnItsRoad() {
         let stretches = RouteCameraStretches.forRoute(path: road, cameras: [beside, lookingBack, facingAway])
-        XCTAssertEqual(stretches.lines.count, 2)
+        XCTAssertEqual(stretches.segments.map(\.cameraID), [beside.id, lookingBack.id])
         for line in stretches.lines {
             for vertex in line { XCTAssertEqual(vertex.latitude, 0, accuracy: 1e-12, "on the road") }
         }
@@ -191,7 +197,8 @@ final class RouteCameraProgressTests: XCTestCase {
         XCTAssertEqual(progress.stretchesAhead.count, 2, "inside the first: still drawn")
         progress.advance(to: 400)
         XCTAssertEqual(progress.stretchesAhead.count, 1)
-        XCTAssertEqual(progress.stretchesAhead.first, progress.cameras[1].stretches.first)
+        XCTAssertEqual(progress.stretchesAhead.first?.id, lookingBack.id)
+        XCTAssertEqual(progress.stretchesAhead.first?.stretches, progress.cameras[1].stretches)
         progress.advance(to: 1_100)
         XCTAssertTrue(progress.stretchesAhead.isEmpty)
     }

@@ -4,38 +4,67 @@ import XCTest
 
 /// The parts of the route a camera can see are drawn over the route line,
 /// at its level, on top of it, as sub-polylines of the route; they follow
-/// the route when it is replaced and change on their own when a camera is
-/// passed. Synthetic geometry on null island.
+/// the route when it is replaced, change on their own when a camera is
+/// passed, and are drawn only while their camera's marker is. Synthetic
+/// geometry on null island.
 @MainActor
 final class NavigationMapCameraStretchTests: XCTestCase {
 
-    private static func point(east: Double) -> CLLocationCoordinate2D {
-        CLLocationCoordinate2D(latitude: 0, longitude: east / 111_320)
+    private static func point(east: Double, north: Double = 0) -> CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: north / 111_320, longitude: east / 111_320)
+    }
+
+    private static func camera(_ id: Int64, east: Double) -> SurveillanceCamera {
+        SurveillanceCamera(osmID: id, latitude: 10 / 111_320, longitude: east / 111_320, tags: ["surveillance:type": "ALPR"])
     }
 
     private let route = stride(from: 0.0, through: 2_000, by: 100).map { point(east: $0) }
+    private let near = camera(1, east: 300)
+    private let further = camera(2, east: 950)
 
-    private var twoStretches: RouteCameraStretches {
-        RouteCameraStretches.make(geometry: RouteGeometry(route), stretches: [.init(start: 250, end: 350), .init(start: 920, end: 980)])
+    private func stretches(_ ranges: [(Int64, Double, Double)]) -> RouteCameraStretches {
+        RouteCameraStretches.make(geometry: RouteGeometry(route),
+                                  stretches: ranges.map { (id: $0.0, stretches: [.init(start: $0.1, end: $0.2)]) })
     }
 
-    private func snapshot(_ geometry: [CLLocationCoordinate2D], stretches: RouteCameraStretches?) -> NavigationSnapshot {
-        var snapshot = NavigationSnapshot.idle(location: nil)
+    private var twoStretches: RouteCameraStretches { stretches([(1, 250, 350), (2, 920, 980)]) }
+
+    private func snapshot(_ geometry: [CLLocationCoordinate2D], stretches: RouteCameraStretches?,
+                          cameras: [SurveillanceCamera]? = nil) -> NavigationSnapshot {
+        var snapshot = NavigationSnapshot.idle(location: CLLocation(latitude: 0, longitude: 0), cameras: cameras ?? [near, further])
         snapshot.remainingGeometry = geometry
         snapshot.cameraStretches = stretches
         return snapshot
     }
 
-    private func controller() -> NavigationMapController {
+    /// A map in a window showing the whole route, so every route camera is
+    /// in view and MapKit reports region changes.
+    private func controller() throws -> (NavigationMapController, UIWindow) {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false, camerasInView: true))
-        controller.view.frame = CGRect(x: 0, y: 0, width: 800, height: 480)
-        return controller
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 800, height: 480)
+        window.rootViewController = controller
+        window.isHidden = false
+        controller.view.layoutIfNeeded()
+        controller.show(region: MKCoordinateRegion(center: Self.point(east: 1_000),
+                                                   span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03)))
+        return (controller, window)
     }
 
-    func testStretchesDrawOnTopOfTheLineAtItsLevel() {
-        let map = controller()
-        defer { map.stop() }
+    private func waitFor(_ condition: () -> Bool) async throws {
+        for _ in 0..<40 where !condition() { try await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    private func stretchCount(_ map: NavigationMapController) -> Int {
+        map.routeOverlays.filter { $0.title == NavigationMapController.cameraStretchTitle }.count
+    }
+
+    func testStretchesDrawOnTopOfTheLineAtItsLevel() async throws {
+        let (map, window) = try controller()
+        defer { map.stop(); window.isHidden = true; window.rootViewController = nil }
         map.update(snapshot(route, stretches: twoStretches))
+        try await waitFor { stretchCount(map) == 2 }
         XCTAssertEqual(map.routeOverlayCounts.aboveLabels, 0, "street names stay above everything")
         XCTAssertEqual(map.routeOverlays.map(\.title), ["route-casing", nil, NavigationMapController.cameraStretchTitle,
                                                        NavigationMapController.cameraStretchTitle],
@@ -48,13 +77,14 @@ final class NavigationMapCameraStretchTests: XCTestCase {
 
     /// A camera passed: only the stretch overlays change; the line and its
     /// casing are the same objects.
-    func testAPassedCameraReplacesOnlyTheStretches() {
-        let map = controller()
-        defer { map.stop() }
+    func testAPassedCameraReplacesOnlyTheStretches() async throws {
+        let (map, window) = try controller()
+        defer { map.stop(); window.isHidden = true; window.rootViewController = nil }
         map.update(snapshot(route, stretches: twoStretches))
+        try await waitFor { stretchCount(map) == 2 }
         let line = map.routeOverlays.prefix(2).map(\.id)
 
-        let fewer = RouteCameraStretches.make(geometry: RouteGeometry(route), stretches: [.init(start: 920, end: 980)])
+        let fewer = stretches([(2, 920, 980)])
         map.update(snapshot(route, stretches: fewer))
         XCTAssertEqual(map.routeOverlays.count, 3)
         XCTAssertEqual(map.routeOverlays.prefix(2).map(\.id), line, "line and casing untouched")
@@ -71,15 +101,43 @@ final class NavigationMapCameraStretchTests: XCTestCase {
 
     /// A step advance or reroute replaces the route overlays; the stretches
     /// come back on top of the new line. No route, no stretches.
-    func testStretchesFollowANewRouteLineAndGoWithIt() {
-        let map = controller()
-        defer { map.stop() }
+    func testStretchesFollowANewRouteLineAndGoWithIt() async throws {
+        let (map, window) = try controller()
+        defer { map.stop(); window.isHidden = true; window.rootViewController = nil }
         map.update(snapshot(route, stretches: twoStretches))
-        map.update(snapshot(Array(route.dropFirst(5)), stretches: twoStretches))
+        try await waitFor { stretchCount(map) == 2 }
+        map.update(snapshot(Array(route.dropFirst(2)), stretches: twoStretches))
         XCTAssertEqual(map.routeOverlays.map(\.title), ["route-casing", nil, NavigationMapController.cameraStretchTitle,
                                                        NavigationMapController.cameraStretchTitle])
         map.update(snapshot([], stretches: twoStretches))
         XCTAssertEqual(map.routeOverlayCounts.aboveRoads, 0, "no line, nothing to draw on")
+    }
+
+    /// The owner's report: an orange dash with no camera near it. A stretch
+    /// is drawn only while its camera has a marker on the map: not for a
+    /// camera the map wasn't given, and not while its marker is culled; it
+    /// appears with the marker.
+    func testAStretchIsDrawnOnlyWithItsCamerasMarker() async throws {
+        let (map, window) = try controller()
+        defer { map.stop(); window.isHidden = true; window.rootViewController = nil }
+        // Camera 2's stretch, but the map draws only camera 1.
+        map.update(snapshot(route, stretches: twoStretches, cameras: [near]))
+        try await waitFor { map.shownCameraMarkers.cameras == 1 }
+        XCTAssertEqual(stretchCount(map), 1, "no stretch without its camera")
+
+        // Camera 2 joins the map: its marker and its stretch appear.
+        map.update(snapshot(route, stretches: twoStretches, cameras: [near, further]))
+        try await waitFor { stretchCount(map) == 2 }
+        XCTAssertEqual(map.shownCameraMarkers.cameras, 2)
+        XCTAssertEqual(stretchCount(map), 2)
+
+        // Panned far away: both markers culled, both stretches go.
+        var away = map.shownRegion
+        away.center.latitude += 0.2
+        map.show(region: away)
+        try await waitFor { map.shownCameraMarkers.cameras == 0 }
+        try await waitFor { stretchCount(map) == 0 }
+        XCTAssertEqual(stretchCount(map), 0)
     }
 
     func testTheWarningColourDiffersInLightAndDark() {
@@ -87,6 +145,33 @@ final class NavigationMapCameraStretchTests: XCTestCase {
         let dark = NavigationMapController.cameraStretchColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
         XCTAssertNotEqual(light, dark)
         XCTAssertNotEqual(light, UIColor(NavigationPalette.accent))
+    }
+}
+
+/// The phone's driving map draws markers within 5 km of the car; a stretch
+/// of a camera beyond that has no marker, so it isn't drawn either.
+@MainActor
+final class PhoneDrivingMapStretchTests: XCTestCase {
+
+    func testAStretchBeyondThePhonesMarkersIsNotDrawn() {
+        let route = stride(from: 0.0, through: 9_000, by: 500).map {
+            CLLocationCoordinate2D(latitude: 0, longitude: $0 / 111_320)
+        }
+        let close = SurveillanceCamera(osmID: 1, latitude: 10 / 111_320, longitude: 300 / 111_320, tags: ["surveillance:type": "ALPR"])
+        let far = SurveillanceCamera(osmID: 2, latitude: 10 / 111_320, longitude: 8_000 / 111_320, tags: ["surveillance:type": "ALPR"])
+        let stretches = RouteCameraStretches.make(geometry: RouteGeometry(route), stretches: [
+            (id: 1, stretches: [.init(start: 270, end: 330)]), (id: 2, stretches: [.init(start: 7_970, end: 8_030)]),
+        ])
+        let map = NavigationMapController()
+        defer { map.stop() }
+        map.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        var snapshot = NavigationSnapshot.idle(location: CLLocation(latitude: 0, longitude: 0), cameras: [close, far])
+        snapshot.remainingGeometry = route
+        snapshot.cameraStretches = stretches
+        map.update(snapshot)
+        XCTAssertEqual(map.shownCameraMarkers.cameras, 1, "the 5 km rule")
+        XCTAssertEqual(map.routeOverlays.filter { $0.title == NavigationMapController.cameraStretchTitle }.count, 1,
+                       "the far camera's stretch would be an orange dash with no camera")
     }
 }
 
@@ -99,7 +184,7 @@ final class CarPlayPreviewStretchTests: XCTestCase {
         let preview = CarPlayPreviewRoute()
         let route = [CLLocationCoordinate2D(latitude: 0, longitude: 0), CLLocationCoordinate2D(latitude: 0, longitude: 0.01)]
         let drawing = CarPlayPreviewRoute.Drawing(coordinates: route, destination: nil, destinationName: "Test", cameras: [])
-        let stretches = RouteCameraStretches.make(geometry: RouteGeometry(route), stretches: [.init(start: 100, end: 200)])
+        let stretches = RouteCameraStretches.make(geometry: RouteGeometry(route), stretches: [(id: 1, stretches: [.init(start: 100, end: 200)])])
 
         preview.show(drawing)
         let first = preview.generation

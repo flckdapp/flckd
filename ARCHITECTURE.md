@@ -928,9 +928,18 @@ Decisions:
   the route's own geometry (`RouteGeometry.slice`: the two ends interpolated
   on their segments the way the stretches were sampled, every vertex in
   between), so it follows the road through bends and never joins one
-  stretch to the next; overlapping stretches of different cameras are one
-  line, and a stretch shorter than 6 m (a single sample in a narrow wedge)
-  is widened to a 6 m dash so it shows. During guidance they come from
+  stretch to the next. Each line belongs to one camera (a camera's own
+  touching stretches are joined; different cameras' overlapping ones stay
+  separate lines, which look the same since they are opaque), and a stretch
+  shorter than 6 m (a single sample in a narrow wedge) is widened to a 6 m
+  dash so it shows. A camera's lines are drawn only while its marker is on
+  the map: markers and stretches came from different sets (the phone's
+  markers were the planner's cameras within 5 km of the car, the car's
+  those in view or cluster badges, the stretches every camera on the
+  route), so a driver who panned along the route saw orange dashes with no
+  camera near them. The stretch overlays are redrawn when the markers on
+  the map change which cameras they show (the in-view cull, a camera set
+  change), never per frame. During guidance they come from
   `RouteCameraTracker` with the marks: a passed camera's stretches drop out,
   and nothing changes between passes, so the stretch overlays are replaced
   only when a camera is passed, when the cameras are rebuilt, or when the

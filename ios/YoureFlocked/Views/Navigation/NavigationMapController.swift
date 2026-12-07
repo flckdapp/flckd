@@ -122,6 +122,9 @@ import UIKit
     /// The camera-visible stretches drawn over the route line.
     private var cameraStretches: RouteCameraStretches?
     private var stretchOverlays: [MKPolyline] = []
+    /// The cameras whose markers were on the map when the stretch overlays
+    /// were last drawn: only their stretches are.
+    private var stretchCameraIDs = Set<Int64>()
     private var geometry: [CLLocationCoordinate2D] = []
     private var destination: MKPointAnnotation?
     private var heading = 0.0
@@ -692,6 +695,7 @@ import UIKit
             map.removeAnnotations(shown.filter { !wanted.contains(ObjectIdentifier($0)) })
             cameraHosts = cameraHosts.filter { wanted.contains($0.key) }
             map.addAnnotations(nearby.filter { !existing.contains(ObjectIdentifier($0)) })
+            refreshStretchesForMarkers()
         }
         if !sameGeometry(geometry, snapshot.remainingGeometry) {
             geometry = snapshot.remainingGeometry
@@ -764,6 +768,7 @@ import UIKit
         }
         cameraAnnotations = Array(cameraAnnotationsByID.values)
         annotationCenter = nil
+        if !removed.isEmpty { refreshStretchesForMarkers() }
     }
 
     /// Restyles the markers whose relevance changed, in place: the same
@@ -792,16 +797,38 @@ import UIKit
     /// level, replacing the ones there. Only the stretch overlays change;
     /// the line and casing stay. Runs when the route or the stretches change
     /// (a camera passed), never per frame. Drawn only with a route line.
+    ///
+    /// A stretch is drawn only while its camera's marker is on the map. The
+    /// phone's driving screen draws markers within 5 km of the car, from the
+    /// route planner's cameras, and the car's maps those in view (or
+    /// cluster badges past 600), while the stretches come from every camera
+    /// on the route; without this, panning along the route showed orange
+    /// dashes with no camera near them.
     private func replaceStretchOverlays() {
         map.removeOverlays(stretchOverlays)
         stretchOverlays = []
+        stretchCameraIDs = shownCameraIDs
         guard geometry.count > 1, let cameraStretches else { return }
-        stretchOverlays = cameraStretches.lines.map { RouteLineShape.drawable($0) }.filter { $0.count > 1 }.map { line in
+        stretchOverlays = cameraStretches.lines(for: stretchCameraIDs).map { RouteLineShape.drawable($0) }.filter { $0.count > 1 }.map { line in
             let polyline = MKPolyline(coordinates: line, count: line.count)
             polyline.title = Self.cameraStretchTitle
             return polyline
         }
         map.addOverlays(stretchOverlays, level: Self.routeOverlayLevel)
+    }
+
+    /// The cameras with a marker on the map now.
+    private var shownCameraIDs: Set<Int64> {
+        Set(map.annotations.compactMap { cameraModels[ObjectIdentifier($0)]?.id })
+    }
+
+    /// Redraws the stretches when the markers on the map have changed which
+    /// cameras they show. Called where markers are added or removed (the
+    /// kilometre reconcile, a camera set change, the in-view cull), not per
+    /// frame.
+    private func refreshStretchesForMarkers() {
+        guard cameraStretches != nil, shownCameraIDs != stretchCameraIDs else { return }
+        replaceStretchOverlays()
     }
 
     // MARK: - Cameras In View
@@ -871,6 +898,7 @@ import UIKit
         for (key, annotation) in newSuspected { suspectedAnnotations[key] = annotation }
         map.addAnnotations(newSuspected.map(\.1))
 
+        refreshStretchesForMarkers()
         onVisibleRegionChange?(region)
     }
 
