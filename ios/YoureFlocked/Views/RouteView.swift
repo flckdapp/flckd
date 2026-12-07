@@ -59,7 +59,13 @@ struct RouteView: View {
             }
         }
         .onChange(of: navigationController.isActive) { _, active in
-            guard active else { return }
+            // Guidance over (End on either screen, arrival): the planning map
+            // is built again, and comes back on the user rather than to a
+            // world view (`PlannerMapCamera`).
+            guard active else {
+                cameraPosition = PlannerMapCamera.followingUser(lastKnown: locationManager.currentLocation?.coordinate)
+                return
+            }
             // The results panel is a sheet, so it would sit above the driving
             // screen, and the driving screen replaces everything in it.
             searchFocused = false
@@ -93,6 +99,13 @@ struct RouteView: View {
         .mapControls {
             MapCompass()
             MapScaleView()
+        }
+        .onAppear {
+            // The tab's first map, or one built after guidance: follow the
+            // user from the app's last fix rather than `.automatic`.
+            if cameraPosition == .userLocation(fallback: .automatic) {
+                cameraPosition = PlannerMapCamera.followingUser(lastKnown: locationManager.currentLocation?.coordinate)
+            }
         }
         .safeAreaInset(edge: .bottom) {
             // Spacer to push map controls up above the sheet
@@ -852,7 +865,7 @@ struct RouteView: View {
         clearNearby()
         planner.reset()
         isSheetPresented = false
-        cameraPosition = .userLocation(fallback: .automatic)
+        cameraPosition = PlannerMapCamera.followingUser(lastKnown: locationManager.currentLocation?.coordinate)
     }
 
     private func zoomToRoute(_ coordinates: [CLLocationCoordinate2D]) {

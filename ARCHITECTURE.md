@@ -517,6 +517,14 @@ The flow, start to finish:
     card, lets the final arrival utterance finish, and tears the session down: Live Activity turn cleared, location
    manager back to its idle distance filter and auto-pause, engine
    keep-alive released. The same teardown runs on End and on a failed start.
+   The Route tab takes its planning map out while guidance runs and builds
+   it again when guidance ends (End on either screen, arrival). A new map
+   has no location fix of its own yet and starts at its position's
+   fallback, which was `.automatic`: with nothing to frame, MapKit's view
+   of most of the globe. So guidance ending points the map at the user,
+   with the app's last fix as the fallback at a 2 km browsing view
+   (`PlannerMapCamera`), rather than back at the route region from before
+   the trip, which the car has driven out of.
 
    The card's "N cameras could see you" (`DrivenCameraTally`) counts the
    cameras whose view the car actually drove through, by the route rule
