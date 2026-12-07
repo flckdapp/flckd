@@ -518,24 +518,37 @@ The flow, start to finish:
    manager back to its idle distance filter and auto-pause, engine
    keep-alive released. The same teardown runs on End and on a failed start.
 
-   The card's "N cameras could see you" is the trip's encounter tally
-   (cameras passed on the route by the "can see us" rule, after the camera
-   filter). Its "N avoided" (`TripAvoidance`) starts from the number the
-   route card and trip preview showed: their "Avoids N of M" counts the
-   cameras in the planner's corridor, the start-to-destination box padded by
-   5 km. When guidance starts the controller takes that corridor from the
-   trip's planning cameras, after the camera filter, and at arrival a
-   corridor camera is avoided if it never saw the car. So the two numbers
-   never share a camera, and a reroute is just part of the drive: one that
-   takes the car past a corridor camera moves it from avoided to seen, and
-   cameras met outside the corridor count only as seen. The corridor isn't
-   widened by cameras fetched for reroutes, so the number answers "of the
-   cameras near my route when I set off, how many never saw me". Even on
-   the previewed route it can differ a little from the preview's N: the
-   preview counts by the route-count rule (`RouteCameraCount`), the tally
-   by the speech rule (`CameraObservability`), and the two can disagree at
-   the margins. The summary is held in memory for the card only and is
-   never encoded or stored.
+   The card's "N cameras could see you" (`DrivenCameraTally`) counts the
+   cameras whose view the car actually drove through, by the route rule
+   (`RouteCameraCount`: within 35 m at a point inside the camera's view),
+   after the camera filter, so it agrees with the route card, the route
+   choices, the cameras-left count and the orange stretches. It is measured
+   on the path driven: each position Ferrostar reports (snapped to the route
+   while on it, the raw fix while off it) adds a segment from the last, and
+   the segment is checked against the cameras in the grid cells it crosses,
+   so a reroute or a detour counts what was really passed and no position
+   rescans every camera. Fixes worse than 35 m are skipped and the next good
+   one joins the last good one; positions more than 250 m apart aren't
+   joined. Its per-type counts come from the same tally, and the phone's
+   card and the car's arrival alert both read it. It used to be the spoken
+   warnings' tally, whose rule (`CameraObservability`) also needs the car to
+   travel along the road the camera watches: a route through intersection
+   cameras, whose views cross the road, ended with "No cameras could see
+   you" and those cameras among the avoided. Spoken warnings keep that
+   stricter rule.
+
+   Its "N avoided" (`TripAvoidance`) starts from the number the route card
+   and trip preview showed: their "Avoids N of M" counts the cameras in the
+   planner's corridor, the start-to-destination box padded by 5 km. When
+   guidance starts the controller takes that corridor from the trip's
+   planning cameras, after the camera filter, and at arrival a corridor
+   camera is avoided if it never saw the car. So the two numbers never share
+   a camera, and a reroute is just part of the drive: one that takes the car
+   past a corridor camera moves it from avoided to seen, and cameras met
+   outside the corridor count only as seen. The corridor isn't widened by
+   cameras fetched for reroutes, so the number answers "of the cameras near
+   my route when I set off, how many never saw me". The summary is held in
+   memory for the card only and is never encoded or stored.
 
 Voice timing is app-owned. `GuidancePromptSchedule` consumes Ferrostar's
 `TripProgress.distanceToNextManeuver` on every location-driven state update,

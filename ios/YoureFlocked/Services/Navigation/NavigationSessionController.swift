@@ -51,6 +51,8 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     struct TripSummary: Sendable {
         let duration: TimeInterval
         let distanceMeters: Double
+        /// Cameras whose view the car drove through (`DrivenCameraTally`),
+        /// with the per-type counts below from the same tally.
         let camerasEncountered: Int
         /// Cameras near the route when the trip started that never saw the
         /// car (`TripAvoidance`). Never also in `camerasEncountered`.
@@ -73,7 +75,10 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     @ObservationIgnored private var core: FerrostarCore?
     @ObservationIgnored private var cancellables = Set<AnyCancellable>()
     @ObservationIgnored private var startedAt: Date?
-    @ObservationIgnored private var statsAtStart: ProximityAlertEngine.TripStats?
+    /// The cameras this trip has driven through the view of
+    /// (`DrivenCameraTally`), and the store's array it last took cameras from.
+    @ObservationIgnored private var drivenTally = DrivenCameraTally(filter: .all)
+    @ObservationIgnored private var tallyStore: [SurveillanceCamera] = []
     @ObservationIgnored private var plannedDistanceMeters: Double = 0
     @ObservationIgnored private(set) var rerouteCount = 0
     @ObservationIgnored private var routeCameras: [SurveillanceCamera] = []
@@ -191,9 +196,13 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         rerouteFailed = false
         rerouteCount = 0
         self.routeCameras = routeCameras
+        let filter = CameraTypeFilter.fromDefaults()
         corridorCameraIDs = TripAvoidance.corridor(
             cameras: routeCameras, from: plan.route.coordinates.first ?? destination.coordinate, to: destination.coordinate,
-            filter: .fromDefaults())
+            filter: filter)
+        drivenTally = DrivenCameraTally(filter: filter)
+        drivenTally.add(cameras: routeCameras + cameraStore.cameras)
+        tallyStore = cameraStore.cameras
 
         let options = RoutePlanOptions.fromDefaults()
         voiceCosting = options.costing
@@ -263,7 +272,6 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
             plannedDistanceMeters = route.distance
             startedAt = Date()
             proximityEngine.beginNavigationTally()
-            statsAtStart = ProximityAlertEngine.TripStats()
             self.destination = destination
             currentRoute = route
             proximityEngine.setSpeechRoute(route.geometry.map(\.clLocationCoordinate2D),
@@ -339,7 +347,8 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         currentRoute = nil
         destination = nil
         startedAt = nil
-        statsAtStart = nil
+        drivenTally = DrivenCameraTally(filter: .all)
+        tallyStore = []
         plannedDistanceMeters = 0
         routeCameras = []
         corridorCameraIDs = []
@@ -525,6 +534,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
 
     private func apply(_ newState: NavigationState?) {
         state = newState
+        if let position = newState?.preferredUserLocation { recordDriven(position) }
         // A picked level that had no position to plan from yet.
         if avoidanceReroutePending { runPendingAvoidanceReroute() }
         if let progress = newState?.currentProgress, let route = currentRoute,
@@ -542,6 +552,17 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         if let newState { speakInstruction(from: newState) }
         guard let newState, case .complete = newState.tripState else { return }
         finish()
+    }
+
+    /// Snapped to the route while on it, the raw fix while off it, as
+    /// Ferrostar prefers; the store's new cameras are taken in first.
+    private func recordDriven(_ position: UserLocation) {
+        let store = cameraStore.cameras
+        if store != tallyStore {
+            drivenTally.add(cameras: store)
+            tallyStore = store
+        }
+        drivenTally.drive(to: position.coordinates.clLocationCoordinate2D, accuracy: position.horizontalAccuracy)
     }
 
     private func speak(_ clips: [String], fallback: String = "", kind: VoicePromptKind = .directions,
@@ -655,18 +676,17 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     private func finish() {
         guard isActive else { return }
         let now = Date()
-        let stats = proximityEngine.navigationStats
-        let before = statsAtStart ?? ProximityAlertEngine.TripStats()
+        let seen = drivenTally
         let remaining = state?.currentProgress?.distanceRemaining ?? 0
 
         tripSummary = TripSummary(
             duration: now.timeIntervalSince(startedAt ?? now),
             distanceMeters: max(0, plannedDistanceMeters - remaining),
-            camerasEncountered: max(0, stats.totalCount - before.totalCount),
-            camerasAvoided: TripAvoidance.avoided(corridor: corridorCameraIDs, sawCar: stats.encounteredCameraIDs),
-            alprCount: max(0, stats.alprCount - before.alprCount),
-            speedCount: max(0, stats.speedCount - before.speedCount),
-            otherCount: max(0, stats.otherCount - before.otherCount),
+            camerasEncountered: seen.count,
+            camerasAvoided: TripAvoidance.avoided(corridor: corridorCameraIDs, sawCar: seen.seenIDs),
+            alprCount: seen.alprCount,
+            speedCount: seen.speedCount,
+            otherCount: seen.otherCount,
             rerouteCount: rerouteCount,
             speech: { let counts = VoicePromptPlayer.shared.speechStats(); return counts.requested > 0 ? counts : nil }()
         )
@@ -701,6 +721,7 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         }
         let merged = Dictionary((routeCameras + Array(byID.values)).map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
         routeCameras = Array(merged.values)
+        drivenTally.add(cameras: Array(byID.values))
         return Array(byID.values)
     }
 
@@ -832,7 +853,8 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
 /// pass. At arrival the same corridor, as it stood when the trip started,
 /// after the camera filter, is compared with what actually happened: a
 /// corridor camera is avoided if it never saw the car, by the tally the
-/// summary's "N cameras could see you" counts. So the two numbers never
+/// summary's "N cameras could see you" counts (`DrivenCameraTally`: the
+/// route rule on the path driven). So the two numbers never
 /// share a camera, and reroutes are simply part of the drive: a reroute
 /// past a corridor camera moves it from avoided to "could see you", and
 /// cameras met outside the corridor count only as seen. The corridor isn't
