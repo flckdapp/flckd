@@ -207,9 +207,9 @@ private extension CarPlayDashboardShortcut {
 @MainActor
 final class CarPlayDashboardMapViewController: UIViewController {
 
-    /// The main car map's camera rule (`camerasInView`): whatever is in
+    /// The driving map's camera rule: whatever is in
     /// view, clustered, loaded for the region shown.
-    let map = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false, camerasInView: true))
+    let map = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
     private let feed: CarPlayMapFeed
 
     /// - Parameter scene: the Dashboard scene, whose activation pauses and

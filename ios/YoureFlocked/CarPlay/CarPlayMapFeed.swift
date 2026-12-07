@@ -21,7 +21,7 @@ import Observation
 /// (`CarPlayPreviewRoute`).
 ///
 /// The cameras follow one rule: the map draws whatever is in view
-/// (`NavigationMapController` with `camerasInView`) out of the loaded
+/// (`NavigationMapController`) out of the loaded
 /// cameras the phone's map shows (`CarPlayIdleCameras`), and while a route
 /// is previewed or guided, every camera fetched along that route as well,
 /// so the whole route's cameras appear when it is in view. The combined

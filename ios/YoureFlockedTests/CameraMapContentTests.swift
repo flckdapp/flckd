@@ -108,7 +108,7 @@ final class CameraMapContentTests: XCTestCase {
     // MARK: - The car map's markers
 
     @MainActor private static func carMap() -> NavigationMapController {
-        let map = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false, camerasInView: true))
+        let map = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
         map.loadViewIfNeeded()
         map.view.frame = CGRect(x: 0, y: 0, width: 425, height: 255)
         map.view.layoutIfNeeded()
@@ -143,14 +143,20 @@ final class CameraMapContentTests: XCTestCase {
                                  Int(CameraMapContent.clusterColumns * CameraMapContent.clusterRows))
     }
 
-    /// The phone's driving map keeps its 5 km rule.
-    @MainActor func testThePhonesDrivingMapStillDrawsOnlyNearTheCar() async throws {
+    /// The phone's driving map draws every camera in view too: it no
+    /// longer keeps a 5 km-from-the-car rule, under which cameras further
+    /// along the route were missing until they popped in.
+    @MainActor func testThePhonesDrivingMapDrawsCamerasFarFromTheCar() async throws {
         let map = NavigationMapController()
         map.loadViewIfNeeded()
         defer { map.stop() }
+        map.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        map.view.layoutIfNeeded()
+        map.show(region: MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 0.1, longitude: 0.1),
+                                            span: MKCoordinateSpan(latitudeDelta: 0.5, longitudeDelta: 0.5)))
         map.update(NavigationSnapshot.idle(location: CLLocation(latitude: 0, longitude: 0),
-                                           cameras: [Self.camera(1, 0.01, 0), Self.camera(2, 0.2, 0)]))
+                                           cameras: [Self.camera(1, 0.01, 0), Self.camera(2, 0.2, 0), Self.camera(3, 5, 5)]))
         try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(map.shownCameraMarkers.cameras, 1)
+        XCTAssertEqual(map.shownCameraMarkers.cameras, 2, "22 km from the car and in view; not the one far out of view")
     }
 }

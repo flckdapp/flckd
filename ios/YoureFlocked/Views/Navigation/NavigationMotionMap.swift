@@ -1,3 +1,4 @@
+import MapKit
 import SwiftUI
 
 /// The phone's driving map: `NavigationMapController` in SwiftUI.
@@ -9,6 +10,8 @@ import SwiftUI
 struct NavigationMotionMap: UIViewControllerRepresentable {
     let snapshot: NavigationSnapshot
     @Binding var following: Bool
+    /// Called when the map reconciles its markers for a new region.
+    var onVisibleRegionChange: ((MKCoordinateRegion) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> NavigationMapController {
         NavigationMapController()
@@ -16,6 +19,7 @@ struct NavigationMotionMap: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: NavigationMapController, context: Context) {
         let binding = $following
+        controller.onVisibleRegionChange = onVisibleRegionChange
         controller.onFollowingChange = { value in
             // A change requested through the binding reports back the value
             // it already holds; writing it again would modify state during

@@ -58,11 +58,11 @@ final class CarPlaySuspectedLocationsTests: XCTestCase {
         XCTAssertEqual(layer.visible.count, 1)
     }
 
-    /// The car map draws the dots in view, and only a map that culls to its
-    /// region (CarPlay's) draws them at all.
+    /// The car map draws the dots in view. (The phone's driving screen
+    /// hands its map none.)
     func testTheCarMapDrawsTheDotsInView() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false, camerasInView: true))
+        let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 425, height: 255)
         window.rootViewController = controller
@@ -82,11 +82,5 @@ final class CarPlaySuspectedLocationsTests: XCTestCase {
         for _ in 0..<40 where controller.shownSuspectedLocations > 0 { try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertEqual(controller.shownSuspectedLocations, 0, "turned off, they go")
 
-        let phone = NavigationMapController()
-        defer { phone.stop() }
-        var withDots = NavigationSnapshot.idle(location: nil)
-        withDots.suspectedLocations = [location(1, north: 100)]
-        phone.update(withDots)
-        XCTAssertEqual(phone.shownSuspectedLocations, 0)
     }
 }

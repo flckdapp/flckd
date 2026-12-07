@@ -22,6 +22,8 @@ struct NavigationView: View {
 
     @Environment(NavigationSessionController.self) private var navigationController
     @Environment(ProximityAlertEngine.self) private var proximityEngine
+    @Environment(CameraStore.self) private var cameraStore
+    @Environment(LocationManager.self) private var locationManager
     @AppStorage(VoiceSettings.masterKey) private var voiceEnabled = true
 
     /// The cameras the previewed route was planned against. The controller
@@ -34,6 +36,9 @@ struct NavigationView: View {
     static let rerouteToastSeconds: Double = 6
 
     @State private var showsRerouteToast = false
+    /// What the map draws from: every loaded camera, as on the car map.
+    /// A cache, not drawn state: it never invalidates the view.
+    @State private var mapCameras = DrivingMapCameras()
 
     var body: some View {
         ZStack {
@@ -42,7 +47,8 @@ struct NavigationView: View {
                     snapshot: snapshot,
                     proximityBannerShowing: proximityEngine.activeAlert != nil,
                     onToggleMute: { navigationController.cycleVoiceMode() },
-                    onEnd: { navigationController.stop() }
+                    onEnd: { navigationController.stop() },
+                    onVisibleRegionChange: { region in mapCameras.visibleRegionChanged(region) }
                 )
                 .transition(.opacity)
             }
@@ -50,6 +56,10 @@ struct NavigationView: View {
             if let summary = navigationController.tripSummary {
                 summaryLayer(summary)
             }
+        }
+        .onChange(of: navigationController.isActive) { _, active in
+            // Ends any coverage request with the trip.
+            if !active { mapCameras.stop() }
         }
         .animation(.easeOut(duration: 0.25), value: navigationController.isActive)
         .animation(.easeOut(duration: 0.25), value: navigationController.tripSummary != nil)
@@ -70,7 +80,7 @@ struct NavigationView: View {
     private var snapshot: NavigationSnapshot {
         NavigationSnapshot(
             session: navigationController,
-            cameras: cameras,
+            cameras: mapCameras.cameras(store: cameraStore, route: cameras, location: locationManager.currentLocation),
             voiceEnabled: voiceEnabled,
             showsRerouteResult: showsRerouteToast
         )
@@ -103,6 +113,9 @@ struct NavigationDrivingView: View {
     var proximityBannerShowing: Bool = false
     let onToggleMute: () -> Void
     let onEnd: () -> Void
+    /// The region the map's markers were last reconciled for, so cameras
+    /// can be loaded for what is in view.
+    var onVisibleRegionChange: ((MKCoordinateRegion) -> Void)? = nil
 
     @AppStorage(DistanceUnits.storageKey) private var useMetric: Bool = false
 
@@ -124,7 +137,7 @@ struct NavigationDrivingView: View {
     // MARK: - Map
 
     private var map: some View {
-        NavigationMotionMap(snapshot: snapshot, following: $isFollowing)
+        NavigationMotionMap(snapshot: snapshot, following: $isFollowing, onVisibleRegionChange: onVisibleRegionChange)
     }
 
     // MARK: - Chrome

@@ -41,7 +41,7 @@ final class NavigationMapCameraStretchTests: XCTestCase {
     /// in view and MapKit reports region changes.
     private func controller() throws -> (NavigationMapController, UIWindow) {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false, camerasInView: true))
+        let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 800, height: 480)
         window.rootViewController = controller
@@ -148,30 +148,74 @@ final class NavigationMapCameraStretchTests: XCTestCase {
     }
 }
 
-/// The phone's driving map draws markers within 5 km of the car; a stretch
-/// of a camera beyond that has no marker, so it isn't drawn either.
+/// The phone's driving map: every camera in view gets its marker, however
+/// far from the car, and its stretch with it; the cameras it draws are the
+/// loaded ones plus the route's (`DrivingMapCameras`).
 @MainActor
 final class PhoneDrivingMapStretchTests: XCTestCase {
 
-    func testAStretchBeyondThePhonesMarkersIsNotDrawn() {
+    private static func camera(_ id: Int64, east: Double) -> SurveillanceCamera {
+        SurveillanceCamera(osmID: id, latitude: 10 / 111_320, longitude: east / 111_320, tags: ["surveillance:type": "ALPR"])
+    }
+
+    func testAFarCameraInViewHasItsMarkerAndItsStretch() async throws {
         let route = stride(from: 0.0, through: 9_000, by: 500).map {
             CLLocationCoordinate2D(latitude: 0, longitude: $0 / 111_320)
         }
-        let close = SurveillanceCamera(osmID: 1, latitude: 10 / 111_320, longitude: 300 / 111_320, tags: ["surveillance:type": "ALPR"])
-        let far = SurveillanceCamera(osmID: 2, latitude: 10 / 111_320, longitude: 8_000 / 111_320, tags: ["surveillance:type": "ALPR"])
+        let close = Self.camera(1, east: 300), far = Self.camera(2, east: 8_000)
         let stretches = RouteCameraStretches.make(geometry: RouteGeometry(route), stretches: [
             (id: 1, stretches: [.init(start: 270, end: 330)]), (id: 2, stretches: [.init(start: 7_970, end: 8_030)]),
         ])
         let map = NavigationMapController()
         defer { map.stop() }
         map.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        map.view.layoutIfNeeded()
+        // Panned along the route, far from the car.
+        map.show(region: MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 0, longitude: 8_000 / 111_320),
+                                            span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)))
         var snapshot = NavigationSnapshot.idle(location: CLLocation(latitude: 0, longitude: 0), cameras: [close, far])
         snapshot.remainingGeometry = route
         snapshot.cameraStretches = stretches
         map.update(snapshot)
-        XCTAssertEqual(map.shownCameraMarkers.cameras, 1, "the 5 km rule")
-        XCTAssertEqual(map.routeOverlays.filter { $0.title == NavigationMapController.cameraStretchTitle }.count, 1,
-                       "the far camera's stretch would be an orange dash with no camera")
+        for _ in 0..<40 where map.shownCameraMarkers.cameras == 0 { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertEqual(map.shownCameraMarkers.cameras, 1, "the far camera, in view; the one by the car is out of view")
+        let drawn = map.routeOverlayCoordinates(title: NavigationMapController.cameraStretchTitle)
+        XCTAssertEqual(drawn.count, 1)
+        XCTAssertEqual((drawn.first?.first?.longitude ?? 0) * 111_320, 7_970, accuracy: 1, "the far camera's stretch")
+    }
+
+    private final class Loaded {
+        var cameras: [SurveillanceCamera] = []
+        var covered = 0
+    }
+
+    /// The loaded cameras and the route's, once each; the same array while
+    /// neither changes; the visible region is loaded through the source.
+    func testTheDrivingScreenDrawsLoadedAndRouteCameras() async {
+        let store = CameraStore()
+        let loaded = Loaded()
+        loaded.cameras = [Self.camera(1, east: 0), Self.camera(2, east: 100)]
+        let asked = XCTestExpectation(description: "visible region loaded")
+        let cameras = DrivingMapCameras { _ in
+            CarPlayIdleCameras(source: { loaded.cameras }, filter: { .all }, coverArea: { _ in
+                loaded.covered += 1
+                asked.fulfill()
+                return true
+            })
+        }
+        let route = [Self.camera(2, east: 100), Self.camera(3, east: 9_000)]
+        let first = cameras.cameras(store: store, route: route, location: nil)
+        XCTAssertEqual(first.map(\.id), [1, 2, 3])
+        let again = cameras.cameras(store: store, route: route, location: nil)
+        first.withUnsafeBufferPointer { a in again.withUnsafeBufferPointer { b in XCTAssertEqual(a.baseAddress, b.baseAddress) } }
+        loaded.cameras.append(Self.camera(4, east: 200))
+        XCTAssertEqual(cameras.cameras(store: store, route: route, location: nil).map(\.id), [1, 2, 4, 3], "a fetch shows")
+
+        cameras.visibleRegionChanged(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 0, longitude: 0),
+                                                        span: MKCoordinateSpan(latitudeDelta: 0.1, longitudeDelta: 0.1)))
+        await fulfillment(of: [asked], timeout: 5)
+        XCTAssertEqual(loaded.covered, 1)
+        cameras.stop()
     }
 }
 

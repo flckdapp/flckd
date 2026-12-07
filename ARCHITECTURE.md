@@ -114,6 +114,7 @@ ios/
         NavigationMapController.swift UIKit driving map: retained MapKit map, display-linked puck and follow camera
         RouteLineShape.swift          the route line's points as handed to MapKit, without the bends MapKit mis-draws
         NavigationMotionMap.swift     the controller in SwiftUI, for the phone's driving screen
+        DrivingMapCameras.swift       the driving screen's cameras: every loaded camera plus the route's, loaded for the view
     ViewModels/
       MapViewModel.swift            map state, filtering, proximity coordination
       CameraStore.swift             central data store
@@ -859,7 +860,8 @@ Decisions:
   monotone cubic segment preserves velocity at handoff instead of stopping or
   jumping in speed. Heading takes the shortest arc through north. Route overlays and
   camera annotations update only with their data, never on each display tick.
-  Warning views are limited to a 5 km margin, reconciled each kilometre, and
+  Camera markers are those in view, reconciled when the region settles at
+  most once a second (see the car map's camera rule below), and
   the covered planner map is removed while driving instead of rendering twice.
   Panning/zooming disables follow; Re-center resumes it. The same Release-safe
   path handles real location updates and does not depend on debug simulation.
@@ -1181,8 +1183,9 @@ and a six-second reroute notice, as on the phone. Otherwise it is
 `NavigationSnapshot.idle(location:cameras:)`: the location manager's latest
 fix, off route, with no route or destination unless a trip is previewed.
 
-**Cameras on the car map** follow one rule. The map draws what is in view
-(`NavigationMapController.Configuration.camerasInView`): the cameras in the
+**Cameras on the car map** follow one rule, which the phone's driving
+screen now follows too. The map draws what is in view
+(`NavigationMapController`): the cameras in the
 visible region plus a margin, clustered into display-only numbered badges
 past 600 (`CameraMapContent`, the phone main map's own culling and grid
 clustering, factored out so both call it). The set it draws from is the
@@ -1198,11 +1201,22 @@ follow camera at driving speed redraws every few seconds, and nothing is
 done per frame. The controller diffs camera annotations by camera ID, and
 the feed hands the same combined array back until either part changes:
 the store's set changes with every fetch, and rebuilding every marker view
-is the annotation churn that once starved the main actor. The phone's
-driving screen keeps its 5 km rule, reconciled each kilometre: it only
-shows during guidance, at the follow camera's zoom, where that already
-covers the view and the route's cameras near the car are the ones that
-matter.
+is the annotation churn that once starved the main actor.
+
+The phone's driving screen used to draw only the planner's cameras within
+5 km of the car, reconciled each kilometre, on the reasoning that the
+follow camera's view is smaller than that. But the driver zooms out and
+pans along the route, and then cameras in view were missing and popped in
+as the car came within 5 km, and a camera's orange stretch could show with
+its marker culled. It now uses the car map's rule and set: every loaded
+camera through the camera filter plus the route's
+(`DrivingMapCameras`, over the same `CarPlayIdleCameras` and
+`CameraUnion` the car's feed uses), drawn for the visible region, with the
+region's coverage loaded from the store as the car map loads it (whole-degree
+cells, PRIVACY.md's "view one on the map"). No measurement favoured the
+5 km rule: the cull is the same once-a-second, threshold-gated work the
+car map already does under the same follow camera, and clustering caps the
+markers at a zoomed-out view, so no map keeps it.
 
 Markers are styled by relevance to the route shown
 (`NavigationSnapshot.cameraMarks`, `CameraMarkerRelevance`). With no route
@@ -1648,7 +1662,7 @@ shows this app's guidance only as a notification banner along the bottom.
 `CarPlayDashboardMapViewController` hosts a second `NavigationMapController`
 fed by its own `CarPlayMapFeed` over the same services, so it draws the
 same route, puck and cameras as the main car map, by the same camera rule
-(`camerasInView`: every camera in view, clustered, with its region loaded
+(every camera in view, clustered, with its region loaded
 through `CarPlayMapFeed.visibleRegionChanged`). Both feeds read the one
 trip preview route (`CarPlayPreviewRoute.shared`), so a previewed route
 shows on the Dashboard too, around the car rather than framed whole. It

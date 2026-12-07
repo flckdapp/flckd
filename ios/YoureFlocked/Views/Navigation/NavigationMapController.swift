@@ -25,17 +25,14 @@ import UIKit
         /// CarPlay delivers no touches to its window; its map buttons call
         /// `zoomIn()`, `zoomOut()` and `pan(_:)` instead.
         var observesTouches = true
-        /// Which cameras get markers. False (the phone's driving screen):
-        /// those within 5 km of the car, reconciled each kilometre, which
-        /// covers the follow camera's view at any speed; the phone's driving
-        /// screen is only shown during guidance, and its route's cameras
-        /// near the car are the ones that matter there. True (CarPlay, which
-        /// browses, pans, zooms out and previews whole routes): those in the
-        /// visible region plus a margin, clustered past the main map's
-        /// threshold (`CameraMapContent`), reconciled when the region
-        /// settles, at most once a second.
-        var camerasInView = false
     }
+
+    // Which cameras get markers, on every host: those in the visible region
+    // plus a margin, clustered past the main map's threshold
+    // (`CameraMapContent`), reconciled when the region settles, at most once
+    // a second. The phone's driving screen used to draw only those within
+    // 5 km of the car, so a driver who zoomed out or panned along the route
+    // saw cameras missing and popping in as the car came near.
 
     let configuration: Configuration
 
@@ -46,8 +43,7 @@ import UIKit
     /// `stopFollowing()`.
     var onFollowingChange: ((Bool) -> Void)?
 
-    /// With `camerasInView`, called with the region each time the markers
-    /// are reconciled for it, so the host can load cameras for what is in
+    /// Called with the region each time the markers are reconciled for it, so the host can load cameras for what is in
     /// view. At most once a second, and only once the region has moved
     /// noticeably.
     var onVisibleRegionChange: ((MKCoordinateRegion) -> Void)?
@@ -114,7 +110,6 @@ import UIKit
     private var speed: Double?
     private var timestamp: Date?
     private var cameras: [SurveillanceCamera] = []
-    private var cameraAnnotations: [MKPointAnnotation] = []
     private var cameraAnnotationsByID: [Int64: MKPointAnnotation] = [:]
     private var cameraModels: [ObjectIdentifier: SurveillanceCamera] = [:]
     /// The route shown's cameras and those passed, for marker styles.
@@ -134,7 +129,6 @@ import UIKit
     private var wasMoving = false
     private var lastMapHeading = Double.nan
     private var renderRoute: [CLLocationCoordinate2D] = []
-    private var annotationCenter: CLLocationCoordinate2D?
     private var clusterAnnotations: [String: CameraClusterAnnotation] = [:]
     private var suspected: [SuspectedLocation] = []
     private var suspectedAnnotations: [String: SuspectedLocationAnnotation] = [:]
@@ -672,9 +666,9 @@ import UIKit
         refreshPause()
         if cameras != snapshot.cameras {
             replaceCameras(with: snapshot.cameras)
-            if configuration.camerasInView { scheduleCull(force: true) }
+            scheduleCull(force: true)
         }
-        if configuration.camerasInView, snapshot.suspectedLocations != suspected {
+        if snapshot.suspectedLocations != suspected {
             suspected = snapshot.suspectedLocations
             scheduleCull(force: true)
         }
@@ -682,20 +676,6 @@ import UIKit
             let previous = cameraMarks
             cameraMarks = snapshot.cameraMarks
             restyleCameras(from: previous)
-        }
-        if !configuration.camerasInView, let here = snapshot.userLocation?.coordinates.clLocationCoordinate2D,
-           annotationCenter.map({ NavigationMotion.distance($0, here) >= 1000 }) ?? true {
-            annotationCenter = here
-            // Reconcile at kilometre boundaries, not display ticks. The
-            // five-kilometre margin covers the speed-dependent viewport.
-            let nearby = cameraAnnotations.filter { NavigationMotion.distance(here, $0.coordinate) < 5000 }
-            let wanted = Set(nearby.map(ObjectIdentifier.init))
-            let shown = map.annotations.filter { cameraModels[ObjectIdentifier($0)] != nil }
-            let existing = Set(shown.map(ObjectIdentifier.init))
-            map.removeAnnotations(shown.filter { !wanted.contains(ObjectIdentifier($0)) })
-            cameraHosts = cameraHosts.filter { wanted.contains($0.key) }
-            map.addAnnotations(nearby.filter { !existing.contains(ObjectIdentifier($0)) })
-            refreshStretchesForMarkers()
         }
         if !sameGeometry(geometry, snapshot.remainingGeometry) {
             geometry = snapshot.remainingGeometry
@@ -766,8 +746,6 @@ import UIKit
             cameraModels[ObjectIdentifier(annotation)] = camera
             cameraAnnotationsByID[camera.id] = annotation
         }
-        cameraAnnotations = Array(cameraAnnotationsByID.values)
-        annotationCenter = nil
         if !removed.isEmpty { refreshStretchesForMarkers() }
     }
 
@@ -961,7 +939,7 @@ import UIKit
     // MARK: - Touches
 
     func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
-        if configuration.camerasInView { scheduleCull(force: false) }
+        scheduleCull(force: false)
         // An interrupted animation also ends here; only forget the target
         // once the camera has reached it.
         if let pending = pendingCamera, NavigationCameraControls.sameCamera(mapView.camera, pending) {

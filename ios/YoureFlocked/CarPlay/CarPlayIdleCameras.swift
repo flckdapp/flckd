@@ -3,10 +3,12 @@ import MapKit
 
 /// The cameras the car's map shows while no guidance runs: the phone map's
 /// cameras, from the same camera store and through the same camera-type
-/// filter, drawn with the same markers by `NavigationMapController`.
+/// filter, drawn with the same markers by `NavigationMapController`. The
+/// car's maps add the route's cameras to these during guidance, and the
+/// phone's driving screen uses it the same way (`DrivingMapCameras`).
 ///
 /// The phone's map culls to its visible region and so does the car's map
-/// controller (`NavigationMapController.Configuration.camerasInView`), so
+/// controller (`NavigationMapController`, which draws what is in view), so
 /// this hands over the whole filtered set.
 ///
 /// It runs on every fix, so it does no per-fix work over the camera set. The

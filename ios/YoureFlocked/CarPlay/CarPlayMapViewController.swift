@@ -20,7 +20,7 @@ import UIKit
 @MainActor
 final class CarPlayMapViewController: UIViewController {
 
-    let map = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false, camerasInView: true))
+    let map = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
     private let feed: CarPlayMapFeed
     private let guideTracker = UIView()
     private var guideConstraints: [NSLayoutConstraint] = []

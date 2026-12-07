@@ -56,7 +56,7 @@ final class NavigationMapRouteLineTests: XCTestCase {
 
     /// A trip preview's route (CarPlay) goes through the same path.
     func testPreviewRouteIsDrawnBelowLabels() {
-        let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false, camerasInView: true))
+        let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
         defer { controller.stop() }
         controller.view.frame = CGRect(x: 0, y: 0, width: 800, height: 480)
         var preview = NavigationSnapshot.idle(location: nil)
@@ -147,8 +147,11 @@ final class NavigationMapRouteLineTests: XCTestCase {
         controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
         var snapshot = guided(valhallaTurn, car: at(east: 0, north: -320))
         let stretch = Array(valhallaTurn[3...7])
-        // A stretch is drawn with its camera's marker, so the camera is on the map.
+        // A stretch is drawn with its camera's marker, so the camera is on
+        // the map, in view.
         let watcher = valhallaTurn[5]
+        controller.view.layoutIfNeeded()
+        controller.show(region: MKCoordinateRegion(center: watcher, latitudinalMeters: 2_000, longitudinalMeters: 2_000))
         snapshot.cameras = [SurveillanceCamera(osmID: 1, latitude: watcher.latitude, longitude: watcher.longitude,
                                                tags: ["surveillance:type": "ALPR"])]
         snapshot.cameraStretches = RouteCameraStretches(segments: [.init(cameraID: 1, line: stretch)])

@@ -23,7 +23,7 @@ final class NavigationCameraMarkerHeadingTests: XCTestCase {
     /// straight road.
     private func turnedCarMap() throws -> (NavigationMapController, UIWindow) {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false, camerasInView: true))
+        let controller = NavigationMapController(configuration: .init(showsCompass: false, observesTouches: false))
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 425, height: 255)
         window.rootViewController = controller
