@@ -1224,6 +1224,20 @@ snapshot is `NavigationSnapshot(session:…)` with the master Voice setting
 and a six-second reroute notice, as on the phone. Otherwise it is
 `NavigationSnapshot.idle(location:cameras:)`: the location manager's latest
 fix, off route, with no route or destination unless a trip is previewed.
+Both car screens (the main map and the Dashboard) use this feed.
+
+While either car screen is connected the location manager delivers fixes
+as it does during guidance (`LocationManager.carScreen(_:connected:)`):
+every 10 m, and iOS may not pause them. With the idle settings, 25 m and
+auto-pause, iOS paused updates once the car had stood still long enough,
+and Core Location never resumes a paused manager by itself; the app
+restarted them only on the next fix, which after a pause is a
+significant-change event (Apple: 500 m or more, at most every five
+minutes). A drive that began after such a pause showed the car where it
+had been parked. Connecting a car screen, or starting guidance, now
+restarts paused updates, and fixes 10 m apart keep the idle puck's
+straight path between fixes within about 3.5 m of a right-angle corner
+rather than about 9 m.
 
 **Cameras on the car map** follow one rule, which the phone's driving
 screen now follows too. The map draws what is in view

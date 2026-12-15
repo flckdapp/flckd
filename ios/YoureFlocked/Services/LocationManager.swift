@@ -160,20 +160,56 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
     // MARK: - Navigation Mode
 
     /// Tightens location delivery for turn-by-turn guidance and restores the
-    /// proximity-alerting defaults afterwards.
+    /// proximity-alerting defaults afterwards, unless a car screen still
+    /// shows the driving map (`carScreen(_:connected:)`).
     ///
     /// Deliberately does not start or stop the shared `CLLocationManager`:
     /// proximity warning is the app's primary job and must keep running
     /// whether or not a route is being navigated.
     func setNavigationMode(_ active: Bool) {
-        distanceFilter = active ? Self.navigationDistanceFilter : Self.idleDistanceFilter
-        manager.distanceFilter = distanceFilter
-        pausesLocationUpdatesAutomatically = !active
-        manager.pausesLocationUpdatesAutomatically = pausesLocationUpdatesAutomatically
+        navigating = active
+        applyDelivery()
         if active {
             manager.startUpdatingHeading()
         } else if !headingRequested {
             manager.stopUpdatingHeading()
+        }
+    }
+
+    // MARK: - Car Screens
+
+    /// A CarPlay screen that draws the driving map.
+    enum CarScreen: Hashable {
+        case main, dashboard
+    }
+
+    /// While a car screen is connected, fixes come as they do during
+    /// guidance, every 10 m, and iOS may not pause them: the car map draws
+    /// the car from them, trip or no trip. With the idle settings a drive
+    /// that started after iOS had paused updates showed the car where it was
+    /// parked until a significant-change fix restarted them, 500 m or more
+    /// later, and fixes 25 m apart had the puck cut across every corner.
+    func carScreen(_ screen: CarScreen, connected: Bool) {
+        if connected { carScreens.insert(screen) } else { carScreens.remove(screen) }
+        applyDelivery()
+    }
+
+    @ObservationIgnored private var navigating = false
+    @ObservationIgnored private var carScreens = Set<CarScreen>()
+
+    /// Sets the distance filter and auto-pause for guidance or a car screen,
+    /// or the idle defaults. Restarts updates iOS has paused when they're
+    /// needed for driving: Core Location never resumes a paused manager by
+    /// itself.
+    private func applyDelivery() {
+        let driving = navigating || !carScreens.isEmpty
+        distanceFilter = driving ? Self.navigationDistanceFilter : Self.idleDistanceFilter
+        manager.distanceFilter = distanceFilter
+        pausesLocationUpdatesAutomatically = !driving
+        manager.pausesLocationUpdatesAutomatically = pausesLocationUpdatesAutomatically
+        if driving, isLocationPaused, isTracking {
+            manager.startUpdatingLocation()
+            isLocationPaused = false
         }
     }
 

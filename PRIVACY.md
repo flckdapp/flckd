@@ -408,10 +408,11 @@ The app asks for background location so it can warn you before you pass a
 camera rather than after. If you grant "While Using" instead, the map and
 route planner still work, but background alerts won't.
 
-Turn-by-turn guidance reads the same stream. While a trip is running the
-app asks for a fix every 10 m instead of every 25 m and stops iOS from
-pausing updates at a standstill; when the trip ends, by arrival or by
-tapping End, it puts both settings back.
+Turn-by-turn guidance reads the same stream. While a trip is running, or
+while the app's map is on a CarPlay screen, the app asks for a fix every
+10 m instead of every 25 m and stops iOS from pausing updates at a
+standstill. Once no trip is running and CarPlay has disconnected, it puts
+both settings back.
 
 **Notifications.** Used only to deliver proximity alerts, sent locally by
 your phone. There's no push server.

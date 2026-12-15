@@ -44,6 +44,7 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         #endif
         // The Dashboard can be all of CarPlay the app is asked for.
         Task { await AppServices.shared.startLaunchWork() }
+        AppServices.shared.locationManager.carScreen(.dashboard, connected: true)
         let map = CarPlayDashboardMapViewController(
             feed: CarPlayMapFeed(services: AppServices.shared, preview: .shared), scene: templateApplicationDashboardScene)
         window.rootViewController = map
@@ -67,6 +68,7 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         cardFeed?.stop()
         cardFeed = nil
         dashboardController.shortcutButtons = []
+        AppServices.shared.locationManager.carScreen(.dashboard, connected: false)
         mapViewController?.stop()
         mapViewController = nil
         window.rootViewController = nil
