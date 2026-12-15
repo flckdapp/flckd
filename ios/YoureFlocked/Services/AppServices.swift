@@ -38,6 +38,9 @@ final class AppServices {
     /// The cached-camera store. Nil only if SwiftData could open neither the
     /// store on disk nor one in memory.
     let cameraCache: ModelContainer?
+    /// Tells the location manager when the phone is plugged in, for its
+    /// accuracy (`LocationAccuracyPolicy`).
+    private var chargingMonitor: ChargingMonitor?
 
     /// Built in the order the `App` used to build them.
     private init() {
@@ -79,6 +82,7 @@ final class AppServices {
             routingService: routingService
         )
         cameraCache = CameraCache.make()
+        chargingMonitor = ChargingMonitor { [locationManager] pluggedIn in locationManager.setCharging(pluggedIn) }
     }
 
     // MARK: - Launch

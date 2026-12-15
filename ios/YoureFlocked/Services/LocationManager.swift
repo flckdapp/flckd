@@ -108,7 +108,8 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         let storedAlertRadius = UserDefaults.standard.double(forKey: Self.alertRadiusKey)
         if storedAlertRadius > 0 { alertRadius = storedAlertRadius }
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+        preciseLocation = manager.accuracyAuthorization == .fullAccuracy
+        manager.desiredAccuracy = desiredAccuracy
         manager.distanceFilter = distanceFilter
         manager.activityType = .automotiveNavigation
         manager.pausesLocationUpdatesAutomatically = true
@@ -197,12 +198,38 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
     @ObservationIgnored private var navigating = false
     @ObservationIgnored private var carScreens = Set<CarScreen>()
 
-    /// Sets the distance filter and auto-pause for guidance or a car screen,
-    /// or the idle defaults. Restarts updates iOS has paused when they're
-    /// needed for driving: Core Location never resumes a paused manager by
-    /// itself.
+    // MARK: - Accuracy
+
+    /// Mirrors the `CLLocationManager` setting, chosen by
+    /// `LocationAccuracyPolicy` from charging, guidance, car screens and
+    /// precise-location permission.
+    @ObservationIgnored private(set) var desiredAccuracy: CLLocationAccuracy = LocationAccuracyPolicy.idle
+    @ObservationIgnored private(set) var charging = false
+    @ObservationIgnored private(set) var preciseLocation = true
+
+    /// Whether the phone is plugged in (`ChargingMonitor`).
+    func setCharging(_ pluggedIn: Bool) {
+        charging = pluggedIn
+        applyDelivery()
+    }
+
+    /// The precise-location permission half of the authorization callback,
+    /// separate so a test can feed it without Core Location.
+    func ingest(accuracyAuthorization: CLAccuracyAuthorization) {
+        preciseLocation = accuracyAuthorization == .fullAccuracy
+        applyDelivery()
+    }
+
+    /// Sets the distance filter, auto-pause and accuracy for guidance or a
+    /// car screen, or the idle defaults. Restarts updates iOS has paused when
+    /// they're needed for driving: Core Location never resumes a paused
+    /// manager by itself.
     private func applyDelivery() {
         let driving = navigating || !carScreens.isEmpty
+        desiredAccuracy = LocationAccuracyPolicy.desiredAccuracy(
+            charging: charging, tripRunning: navigating, carPlayConnected: !carScreens.isEmpty,
+            preciseLocation: preciseLocation)
+        if manager.desiredAccuracy != desiredAccuracy { manager.desiredAccuracy = desiredAccuracy }
         distanceFilter = driving ? Self.navigationDistanceFilter : Self.idleDistanceFilter
         manager.distanceFilter = distanceFilter
         pausesLocationUpdatesAutomatically = !driving
@@ -307,6 +334,7 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         authorizationStatus = manager.authorizationStatus
+        ingest(accuracyAuthorization: manager.accuracyAuthorization)
 
         switch authorizationStatus {
         case .authorizedAlways:

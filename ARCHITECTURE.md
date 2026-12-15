@@ -1249,6 +1249,19 @@ restarts paused updates, and fixes 10 m apart keep the idle puck's
 straight path between fixes within about 3.5 m of a right-angle corner
 rather than about 9 m.
 
+Accuracy follows Organic Maps' rule (`LocationAccuracyPolicy`). Apple says
+to use `kCLLocationAccuracyBestForNavigation`, which adds sensor data for
+navigation, "only while the device is plugged in", so it is asked for only
+while the phone is charging or full on the charger and a trip runs or a car
+screen is connected; a trip on battery gets `kCLLocationAccuracyBest`;
+otherwise the location manager keeps `kCLLocationAccuracyNearestTenMeters`.
+`ChargingMonitor` turns on battery monitoring (nothing else reads the
+battery) and reports `UIDevice.batteryStateDidChangeNotification`, and the
+level is re-applied with every change of charging, trip, car screen or
+precise-location permission. Both higher levels need precise location;
+with reduced accuracy any other value "has no effect", so the usual level is
+kept. Simulated drives don't read Core Location, so they are unaffected.
+
 **Cameras on the car map** follow one rule, which the phone's driving
 screen now follows too. The map draws what is in view
 (`NavigationMapController`): the cameras in the

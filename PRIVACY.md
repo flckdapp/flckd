@@ -411,8 +411,12 @@ route planner still work, but background alerts won't.
 Turn-by-turn guidance reads the same stream. While a trip is running, or
 while the app's map is on a CarPlay screen, the app asks for a fix every
 10 m instead of every 25 m and stops iOS from pausing updates at a
-standstill. Once no trip is running and CarPlay has disconnected, it puts
-both settings back.
+standstill. It also asks iOS for a more accurate fix: during a trip, the
+best iOS offers; while the phone is plugged in and a trip is running or
+CarPlay shows the map, the navigation level, which iOS refines with
+additional sensor data. Without precise location the accuracy stays as it
+was. Once no trip is running and CarPlay has disconnected, it puts every
+setting back. The fixes stay on the phone either way.
 
 **Notifications.** Used only to deliver proximity alerts, sent locally by
 your phone. There's no push server.
