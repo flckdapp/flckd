@@ -915,6 +915,16 @@ Decisions:
   course, however uncertain, pointed north until the first, and fell back to
   the heading drawn at that moment, so at the start of a drive or with weak
   GPS the arrow and the map turned to directions the car wasn't going.
+- **During guidance the car is drawn snapped to the route until a good raw
+  fix clearly disagrees.** `PuckPosition` shows the raw fix when Ferrostar
+  reports a deviation, or when a fix within 20 m accuracy at 3 m/s or more is
+  over 15 m from the snapped point (or 8 m with a course 40° off the
+  route's). The session chooses once per update (`PuckPosition.Tracker`)
+  so every map agrees, and once the raw fix is shown it stays until the fix
+  is back within 10 m of the snap. Without that, fixes either side of 15 m,
+  as GPS noise gives on a road beside the route line, swapped the puck
+  between the two on every fix, and the map moves straight to the new
+  position on a swap.
 - **The driving map is a UIKit view controller, so CarPlay can host it.**
   `NavigationMapController` owns the map, the display link and the follow
   state, and takes a `NavigationSnapshot`. The phone wraps it in

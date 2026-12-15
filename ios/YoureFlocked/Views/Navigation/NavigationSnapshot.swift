@@ -42,9 +42,9 @@ extension NavigationSnapshot {
     /// The snapshot of a live session.
     ///
     /// - Parameters:
-    ///   - session: read and nothing else. No position is computed here
-    ///     beyond choosing between Ferrostar's raw and snapped fixes, and
-    ///     nothing is snapped, spoken or fetched.
+    ///   - session: read and nothing else. The car's position is the one the
+    ///     session chose between Ferrostar's raw and snapped fixes; nothing
+    ///     is computed, snapped, spoken or fetched here.
     ///   - cameras: the cameras the previewed route was planned against. The
     ///     controller keeps its own copy to fence reroutes against but does
     ///     not publish it, so the route planner hands them down for drawing.
@@ -60,8 +60,7 @@ extension NavigationSnapshot {
         let state = session.state
         var puck = state?.preferredUserLocation
         var followsRoute = state?.currentDeviation == .noDeviation
-        if case let .navigating(_, raw, snapped, _, _, _, _, deviation, _, _, _)? = state?.tripState {
-            let choice = PuckPosition.choose(raw: raw, snapped: snapped, deviated: deviation != .noDeviation)
+        if let choice = session.puck {
             puck = choice.location
             followsRoute = choice.followsRoute
         }

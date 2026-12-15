@@ -113,6 +113,12 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     private(set) var isStarting = false
     private(set) var isRerouting = false
     private(set) var state: NavigationState?
+    /// Where the driving maps draw the car: Ferrostar's snapped position or
+    /// the raw fix (`PuckPosition.Tracker`). Chosen here, once per update,
+    /// because the choice depends on the one before it and every map must
+    /// agree.
+    private(set) var puck: PuckPosition.Choice?
+    @ObservationIgnored private var puckTracker = PuckPosition.Tracker()
     private(set) var currentRoute: Route?
     private(set) var destination: Destination?
     private(set) var lastReroute: RerouteInfo?
@@ -344,6 +350,8 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
         isRerouting = false
         rerouteFailed = false
         state = nil
+        puck = nil
+        puckTracker = PuckPosition.Tracker()
         currentRoute = nil
         destination = nil
         startedAt = nil
@@ -533,6 +541,11 @@ final class NavigationSessionController: NSObject, @preconcurrency FerrostarCore
     }
 
     private func apply(_ newState: NavigationState?) {
+        if case let .navigating(_, raw, snapped, _, _, _, _, deviation, _, _, _)? = newState?.tripState {
+            puck = puckTracker.choose(raw: raw, snapped: snapped, deviated: deviation != .noDeviation)
+        } else {
+            puck = nil
+        }
         state = newState
         if let position = newState?.preferredUserLocation { recordDriven(position) }
         // A picked level that had no position to plan from yet.

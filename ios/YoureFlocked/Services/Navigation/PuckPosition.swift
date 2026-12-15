@@ -31,19 +31,52 @@ enum PuckPosition {
 
     static func choose(raw: UserLocation, snapped: UserLocation, deviated: Bool) -> Choice {
         if deviated { return Choice(location: raw, followsRoute: false) }
-        guard raw.horizontalAccuracy >= 0, raw.horizontalAccuracy <= maxAccuracy,
-              let speed = raw.speed?.value, speed >= minSpeed else {
-            return Choice(location: snapped, followsRoute: true)
-        }
-        let separation = CLLocation(latitude: raw.coordinates.lat, longitude: raw.coordinates.lng)
-            .distance(from: CLLocation(latitude: snapped.coordinates.lat, longitude: snapped.coordinates.lng))
-        if separation > maxSeparation { return Choice(location: raw, followsRoute: false) }
-        if separation >= minSeparationForCourse,
+        guard canOverrule(raw) else { return Choice(location: snapped, followsRoute: true) }
+        let apart = separation(raw, snapped)
+        if apart > maxSeparation { return Choice(location: raw, followsRoute: false) }
+        if apart >= minSeparationForCourse,
            let rawCourse = raw.courseOverGround?.degrees, let routeCourse = snapped.courseOverGround?.degrees,
            angle(Double(rawCourse), Double(routeCourse)) > maxCourseDifference {
             return Choice(location: raw, followsRoute: false)
         }
         return Choice(location: snapped, followsRoute: true)
+    }
+
+    /// Once the raw fix is shown, the snap takes back over only when the raw
+    /// fix is within this distance of it.
+    static let returnSeparation: Double = 10
+
+    /// `choose` over a run of fixes, with hysteresis. Without it, GPS noise
+    /// either side of `maxSeparation` (a road beside the route line) swapped
+    /// the puck between the snapped point and the raw fix on every fix, and
+    /// the map moves straight to the new position on each swap. Showing the
+    /// raw fix, it keeps doing so until the fix is back within
+    /// `returnSeparation` of the snap. Poor accuracy, low speed and
+    /// Ferrostar's deviation are judged as by `choose`.
+    struct Tracker {
+        private var showingRaw = false
+
+        mutating func choose(raw: UserLocation, snapped: UserLocation, deviated: Bool) -> Choice {
+            var choice = PuckPosition.choose(raw: raw, snapped: snapped, deviated: deviated)
+            if choice.followsRoute, showingRaw, !deviated, PuckPosition.canOverrule(raw),
+               PuckPosition.separation(raw, snapped) > PuckPosition.returnSeparation {
+                choice = Choice(location: raw, followsRoute: false)
+            }
+            showingRaw = !choice.followsRoute
+            return choice
+        }
+    }
+
+    /// Whether a raw fix is good enough to overrule the snap at all.
+    static func canOverrule(_ raw: UserLocation) -> Bool {
+        guard raw.horizontalAccuracy >= 0, raw.horizontalAccuracy <= maxAccuracy,
+              let speed = raw.speed?.value else { return false }
+        return speed >= minSpeed
+    }
+
+    static func separation(_ a: UserLocation, _ b: UserLocation) -> Double {
+        CLLocation(latitude: a.coordinates.lat, longitude: a.coordinates.lng)
+            .distance(from: CLLocation(latitude: b.coordinates.lat, longitude: b.coordinates.lng))
     }
 
     static func angle(_ a: Double, _ b: Double) -> Double {
