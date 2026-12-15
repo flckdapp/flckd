@@ -321,6 +321,13 @@ import UIKit
         motion.sample(at: CACurrentMediaTime() + 3600).map { ($0.heading, course != nil) }
     }
 
+    /// Which way the drawn puck points on screen, in degrees clockwise from
+    /// up. For tests.
+    var puckScreenAngle: Double {
+        let turned = atan2(Double(followingPuck.transform.b), Double(followingPuck.transform.a)) * 180 / .pi
+        return (turned + 360).truncatingRemainder(dividingBy: 360)
+    }
+
     /// The MapKit view's frame in this controller's view.
     var mapViewFrame: CGRect { map.frame }
 

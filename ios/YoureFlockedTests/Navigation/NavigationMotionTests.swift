@@ -128,6 +128,35 @@ final class NavigationMotionTests: XCTestCase {
         XCTAssertGreaterThan(last, 1500)
     }
 
+    /// The puck never runs past the latest fix: not round a corner when the
+    /// next fix is late, and not past a fix that arrives just after a fast
+    /// one (the carried-over speed is highest then).
+    func testThePuckNeverPassesTheLatestFix() throws {
+        var motion = NavigationMotion()
+        let route = [a, b, c]
+        let nearCorner = CLLocationCoordinate2D(latitude: 0, longitude: 0.0009)
+        motion.receive(.init(coordinate: a, heading: 90), at: 0, route: route, onRoute: true)
+        motion.receive(.init(coordinate: nearCorner, heading: 90), at: 1, route: route, onRoute: true)
+        // Late: nothing more for nine seconds.
+        for frame in 0...540 {
+            let pose = try XCTUnwrap(motion.sample(at: 1 + Double(frame) / 60))
+            XCTAssertLessThanOrEqual(pose.coordinate.longitude, nearCorner.longitude + 1e-12)
+            XCTAssertEqual(pose.coordinate.latitude, 0, accuracy: 1e-12)
+        }
+
+        var braking = NavigationMotion()
+        let start = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+        let fast = CLLocationCoordinate2D(latitude: 0, longitude: 0.0005)
+        let stop = CLLocationCoordinate2D(latitude: 0, longitude: 0.00052)
+        braking.receive(.init(coordinate: start, heading: 90), at: 0, route: [], onRoute: false)
+        braking.receive(.init(coordinate: fast, heading: 90), at: 1, route: [], onRoute: false)
+        braking.receive(.init(coordinate: stop, heading: 90), at: 2, route: [], onRoute: false)
+        for frame in 0...300 {
+            let pose = try XCTUnwrap(braking.sample(at: 2 + Double(frame) / 60))
+            XCTAssertLessThanOrEqual(pose.coordinate.longitude, stop.longitude + 1e-12)
+        }
+    }
+
     func testJitteredFixDeliveryDoesNotStopOrSpikeSteadyMotion() throws {
         let arrivals = [0.0, 1.08, 1.95, 3.08, 3.96, 5.09, 5.95, 7.08, 7.96, 9.08, 9.95, 11.08]
         var motion = NavigationMotion()
