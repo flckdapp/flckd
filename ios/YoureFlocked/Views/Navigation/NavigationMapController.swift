@@ -123,6 +123,9 @@ import UIKit
     private var geometry: [CLLocationCoordinate2D] = []
     private var destination: MKPointAnnotation?
     private var heading = 0.0
+    /// The last course the arrow may point along (`PuckHeading`); nil until
+    /// one arrives, and the puck shows no direction until then.
+    private var course: Double?
     private var ready = false
     private var cameraHosts: [ObjectIdentifier: UIHostingController<CameraMarkerView>] = [:]
     private var wasFollowing = false
@@ -310,6 +313,12 @@ import UIKit
             result[camera.id] = (Double(host.view.alpha), Double(host.view.transform.a), ObjectIdentifier(marker))
         }
         return result
+    }
+
+    /// The heading the puck is moving to, and whether it shows a direction
+    /// at all. For tests.
+    var puckDirection: (heading: Double, shown: Bool)? {
+        motion.sample(at: CACurrentMediaTime() + 3600).map { ($0.heading, course != nil) }
     }
 
     /// The MapKit view's frame in this controller's view.
@@ -716,8 +725,11 @@ import UIKit
         guard let location = snapshot.userLocation, location.timestamp != timestamp else { return }
         timestamp = location.timestamp
         speed = location.speed?.value
-        let course = location.courseOverGround.map { Double($0.degrees) } ?? heading
-        motion.receive(.init(coordinate: location.coordinates.clLocationCoordinate2D, heading: course),
+        // The last trustworthy course, not the heading drawn: a fix without
+        // one arriving mid-turn would otherwise stop the arrow part way.
+        if let next = PuckHeading.course(of: location, onRoute: snapshot.isOnRoute) { course = next }
+        followingPuck.showsDirection = course != nil
+        motion.receive(.init(coordinate: location.coordinates.clLocationCoordinate2D, heading: course ?? heading),
                        at: CACurrentMediaTime(), route: renderRoute.isEmpty ? geometry : renderRoute, onRoute: snapshot.isOnRoute)
         ready = true
         refreshOverview()
@@ -1115,11 +1127,18 @@ private final class NavigationPuckView: UIView {
         inner.backgroundColor = UIColor(NavigationPalette.accent)
         inner.layer.cornerRadius = 13.5
         addSubview(inner)
-        let icon = UIImageView(image: UIImage(systemName: "location.north.fill"))
         icon.tintColor = .white
         icon.frame = CGRect(x: 10, y: 10, width: 14, height: 14)
+        icon.isHidden = true
         addSubview(icon)
         accessibilityLabel = "Your position"
+    }
+
+    private let icon = UIImageView(image: UIImage(systemName: "location.north.fill"))
+
+    /// The arrow, once the car's direction is known; a plain dot until then.
+    var showsDirection = false {
+        didSet { icon.isHidden = !showsDirection }
     }
 
     required init?(coder: NSCoder) { nil }

@@ -901,6 +901,20 @@ Decisions:
   follow stays off after the gesture ends. Re-center blends from the user's
   camera to the current speed-dependent follow camera over 0.8 seconds while
   keeping the puck projected on the car throughout the transition.
+- **The arrow points along a course Core Location vouches for.** The puck
+  and the heading-up camera turn to course over ground, the direction of
+  travel, which Apple describes as independent of the device's physical
+  orientation; the compass (`CLHeading`) never reaches the driving map, so
+  a phone in a pocket can't turn it. On the route the course is Ferrostar's
+  route bearing at the snapped point and always counts. A raw course (no
+  trip, or off the route) counts only within ±30° accuracy and, when the fix
+  has a speed, at 2 m/s or more (`PuckHeading`). Otherwise the map keeps the
+  last course that counted, not the heading part way through drawing a turn,
+  and until one arrives the puck is a plain dot with no arrow and the
+  heading-up map stays north-up. Before this the car map took every raw
+  course, however uncertain, pointed north until the first, and fell back to
+  the heading drawn at that moment, so at the start of a drive or with weak
+  GPS the arrow and the map turned to directions the car wasn't going.
 - **The driving map is a UIKit view controller, so CarPlay can host it.**
   `NavigationMapController` owns the map, the display link and the follow
   state, and takes a `NavigationSnapshot`. The phone wraps it in
