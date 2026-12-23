@@ -595,7 +595,8 @@ struct SettingsView: View {
             Text("About")
         } footer: {
             VStack(spacing: 4) {
-                Text("Camera data from OpenStreetMap contributors.")
+                Link("Camera and road data \u{00A9} OpenStreetMap contributors",
+                     destination: URL(string: "https://www.openstreetmap.org/copyright")!)
                 Text("This app does not collect or transmit personal data.")
             }
             .font(.caption)
