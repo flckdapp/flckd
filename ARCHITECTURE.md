@@ -53,7 +53,7 @@ reads. Use **FLCKD** only where space is tight. Swift types use
 ios/          the iOS app
 server/       tile build and distribution service for on-device routing
 docs/         design notes
-.github/      workflow that publishes the server's builder image to GHCR
+.github/      workflows: iOS checks, TestFlight releases, the server's builder image
 android/      empty, planned
 ```
 
@@ -179,6 +179,7 @@ ios/
       Licences/                       full licence texts for Phonon 31m and xn-ptts
   YoureFlockedWidgets/              widget and Live Activity target
   YoureFlockedUITests/              gitignored; contains real coordinates
+  fastlane/                         release lanes; see docs/releasing.md
 ```
 
 The `.xcodeproj` is generated and isn't in git. Edit `project.yml`, then run
