@@ -1,6 +1,6 @@
 # Privacy Policy — FLCKD (You're Flocked)
 
-**Last updated:** 2026-12-05
+**Last updated:** 2026-12-23
 
 FLCKD warns you when you're near surveillance cameras. This document
 describes what the code actually does, including the parts that aren't
@@ -239,7 +239,7 @@ enforces that.
 | **DeFlock CDN**<br>`cdn.deflock.me` | The public camera index, then the 20-degree ALPR data tile or tiles that intersect the grid cell being loaded. A tile name reveals a coarse area, not an exact position. | While the app is open: when a cell is loaded and its tile is missing or out of date |
 | **OpenStreetMap Overpass**<br>`overpass.deflock.org`, then `overpass-api.de` if that fails | A fallback only. One whole-degree grid cell, as four integers: for speed cameras until you have downloaded a routing region, and for every camera type while the DeFlock CDN is unavailable. The cell is fixed to the global degree grid, not to you: every phone in the same cell sends the same bytes. The query is sent in the request body, not the URL. | Only in those two cases, the first time you are in a cell or within the fetch radius (5 km by default) of one, view one on the map (the phone's or the car's), or plan a route through one; then not again for that cell for a day. Never if you have a region and DeFlock is up |
 | **Apple (MapKit)** | Map tiles for the area you're viewing. When you type a search, on the phone or on the CarPlay screen, the text you type plus, once the app has a location fix, a 50 km square centred on where you are; when you pick a result, which result you picked. For a nearby search (Gas, Food, Coffee, Parking, EV Charging), the category's name, as if typed, plus a square from 4 to 30 km across centred on where you are. | While the map, the route search or the navigation screen is open, and when you search or pick a nearby category, on the phone or on the CarPlay screen |
-| **Tile server**<br>default `tiles.flckd.app` (a Cloudflare R2 bucket), configurable | The catalog, which region pack you're downloading, and the national speed-camera file, which is the same for everyone. Nothing about your position. | When you open Offline Routing in Settings, and while a region download is running. Once you have downloaded a region, also once a day when the app opens, to check for updates; with "Update Automatically" on (the default), newer regions download on Wi-Fi and a newer speed-camera file on any network. |
+| **Tile server**<br>default `tiles.flckd.app` (a Cloudflare R2 bucket), configurable | The catalog, which region pack you're downloading, and the national speed-camera file, which is the same for everyone. Nothing about your position. | When you open Offline Routing (in Settings, from the route planner, or from the first-run screen), and while a region download is running. Once you have downloaded a region, also once a day when the app opens, to check for updates; with "Update Automatically" on (the default), newer regions download on Wi-Fi and a newer speed-camera file on any network. |
 | **ALPRWatch**<br>`alprwatch.org` | Nothing about you. A static file download. | Only if you switch on "Show Suspected Locations", which is off by default |
 
 Route planning itself makes no network request: the engine runs on the
@@ -407,6 +407,14 @@ positions on your device. That comparison never leaves the phone.
 The app asks for background location so it can warn you before you pass a
 camera rather than after. If you grant "While Using" instead, the map and
 route planner still work, but background alerts won't.
+
+The first time you open the app, a first-run screen explains this before
+iOS asks anything. iOS asks only when you tap Continue on it: first for
+"While Using", then, after a second tap, for "Always" and for
+notifications. Until you allow location there the app has no position and
+asks for no camera data, and the map isn't loaded until the screen is
+finished. If you choose "Allow Once", iOS forgets the answer when the app
+closes, and the app asks again the next time it opens.
 
 Turn-by-turn guidance reads the same stream. While a trip is running, or
 while the app's map is on a CarPlay screen, the app asks for a fix every
