@@ -13,7 +13,6 @@ Inspired by [DeFlock](https://deflock.me).
 - Warns you when you enter a camera's detection zone, including while your
   phone is in your pocket
 - Shows cameras on a map: ALPR, speed cameras, and other surveillance
-- Lets you add cameras you find, straight to OpenStreetMap
 - Plans routes that pass fewer cameras, entirely on your phone
 - Gives turn-by-turn directions along that route, with spoken prompts and the
   next turn on your lock screen, and replans around cameras if you leave it

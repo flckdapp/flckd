@@ -12,11 +12,10 @@ main decisions were made the way they were.
 
 **You're Flocked** warns you when you're near ALPR (automated licence plate
 reader) cameras and other surveillance devices. Camera locations come from
-OpenStreetMap. The app does five things:
+OpenStreetMap. The app does four things:
 
 - warns you when you enter a camera's detection zone
 - shows surveillance cameras on a live map
-- lets you add cameras you find to OpenStreetMap
 - plans routes that pass fewer cameras, on the device
 - gives turn-by-turn directions along that route, and replans around cameras
   if you leave it
@@ -96,7 +95,6 @@ ios/
     Views/
       CameraMapView.swift           the main map
       CameraDetailView.swift        camera info sheet
-      AddCameraView.swift           report a new camera
       RouteView.swift               route planner screen, drawn from TripPlanner
       OfflineRoutingView.swift      tile server and region pack settings
       SettingsView.swift            settings, with Voice and Camera Data sub-pages
@@ -176,7 +174,7 @@ ios/
       Info.plist, entitlements, assets   Info.plist holds the scene manifest (phone and CarPlay)
       VoicePrompts/{male,female}/     generic recorded prompts; one folder reference preserves both voices
       PromptText.json                 every clip's sentence, for live speech
-      Licences/                       full licence texts for Phonon 31m and xn-ptts
+      Licences/                       full licence texts for the bundled libraries and the Phonon model
   YoureFlockedWidgets/              widget and Live Activity target
   YoureFlockedUITests/              gitignored; contains real coordinates
 ```
@@ -1961,13 +1959,14 @@ places; see [AGENTS.md](AGENTS.md).
 - Live Activity on the lock screen
 - Turn-by-turn guidance on the on-device engine: banner, spoken prompts, the
   next turn on the lock screen, camera-avoiding reroutes, an arrival summary
+- CarPlay: the driving map, destination search, trip preview and Go, guidance
+  options, and a Dashboard card
 
 **Next**
 
 - Verify the SwiftData cache under real use; it's wired up, not proven
 - Measure real pack sizes with a full server build
 - App icon and launch screen polish
-- CarPlay
 
 **Later**
 
