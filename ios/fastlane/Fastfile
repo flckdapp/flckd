@@ -130,7 +130,7 @@ end
 
 desc "Local only. Capture iPhone and iPad screenshots, put them on the ButterKit artboards and export previews"
 desc "Options: upload:true (also upload screenshots and metadata to the editable App Store version),"
-desc "skip_capture:true (reuse the last capture)"
+desc "skip_capture:true (reuse the last capture), allow_simulator_shutdown:true (see docs/releasing.md)"
 lane :store do |options|
   UI.user_error!("The store lane drives ButterKit and the simulators on the owner's Mac; it doesn't run on CI.") if ci?
   upload = flag(options[:upload])
@@ -146,7 +146,10 @@ lane :store do |options|
   end
 
   shots_dir = File.join(OUT_DIR, "screenshots")
-  capture_store_screenshots(config, shots_dir) unless flag(options[:skip_capture])
+  unless flag(options[:skip_capture])
+    check_simulators_idle(config) unless flag(options[:allow_simulator_shutdown])
+    capture_store_screenshots(config, shots_dir)
+  end
   shots = collect_shots(config, shots_dir)
 
   ButterKit.open do |butterkit|
@@ -377,6 +380,20 @@ def capture_store_screenshots(config, shots_dir)
       stop_after_first_error: true
     )
   end
+end
+
+# fastlane's screenshot tool quits Simulator.app and shuts down every booted
+# simulator before it starts, which would kill anything else using them.
+def check_simulators_idle(config)
+  ours = config.fetch("simulators").values.map { |sim| sim.fetch("name") }
+  booted = JSON.parse(`xcrun simctl list devices booted --json`).fetch("devices").values.flatten.map { |d| d["name"] } - ours
+  busy = []
+  busy << "Simulator.app is open" if system("pgrep", "-x", "Simulator", out: File::NULL, err: File::NULL)
+  busy << "booted: #{booted.join(', ')}" unless booted.empty?
+  return if busy.empty?
+
+  UI.user_error!("fastlane's screenshot tool shuts down every simulator before it starts (#{busy.join('; ')}). " \
+                 "Let them finish, or pass allow_simulator_shutdown:true.")
 end
 
 # A simulator only the store lane uses, so the downloaded region pack stays

@@ -158,8 +158,10 @@ bundle exec fastlane store skip_capture:true upload:true
   the Admin key.
 - `store` needs ButterKit running with `~/development/flckd-design/flckd.butterkit`
   open. It won't launch or open either, because that takes keyboard focus.
-  The simulators run headless. Note that fastlane's screenshot tool quits
-  Simulator.app and shuts down every booted simulator before it starts.
+  The simulators run headless. fastlane's screenshot tool quits
+  Simulator.app and shuts down every booted simulator before it starts, so
+  the lane stops if Simulator.app is open or another simulator is booted.
+  `allow_simulator_shutdown:true` lets it go ahead anyway.
 - `store` uses two simulators of its own, "FLCKD Store iPhone" (iPhone 17
   Pro Max) and "FLCKD Store iPad" (iPad Pro 13-inch), created on first use.
   The first run downloads the region pack that covers your start point into
