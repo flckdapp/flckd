@@ -5,6 +5,7 @@ import XCTest
 @MainActor
 final class SpeechLengthCalibrationTests: XCTestCase {
     func testSyntheticLengthCalibration() async throws {
+        try requireActiveApplicationForRealSpeechEngine()
         let engine = PhononSynthesizer()
         _ = try await engine.load()
         let texts = ["Turn right.", "Flock camera ahead.", "Head to the route.",

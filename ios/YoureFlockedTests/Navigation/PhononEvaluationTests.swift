@@ -80,6 +80,7 @@ final class PhononEvaluationTests: XCTestCase {
 
     @MainActor
     func testBundledPhononRendersOnSimulator() async throws {
+        try requireActiveApplicationForRealSpeechEngine()
         let engine = PhononSynthesizer()
         let load = try await engine.load()
         XCTAssertEqual(load.voices, ["Easton", "Harper"])
