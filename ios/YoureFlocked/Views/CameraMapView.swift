@@ -178,8 +178,7 @@ struct CameraMapView: View {
                 Annotation(camera.displayName, coordinate: camera.coordinate) {
                     CameraMarkerView(
                         camera: camera,
-                        rotation: rotationModel,
-                        isPending: cameraStore.isPending(camera)
+                        rotation: rotationModel
                     )
                     .onTapGesture {
                         viewModel.selectCamera(camera)
@@ -690,7 +689,6 @@ struct CameraMarkerView: View {
     /// Live map heading source. Only this small view observes it, so
     /// continuous rotation never re-renders the whole map hierarchy.
     var rotation: MapRotationModel? = nil
-    var isPending: Bool = false
     private let coneRadius: CGFloat = 44
 
     var body: some View {
@@ -724,15 +722,9 @@ struct CameraMarkerView: View {
                     .fill(.white)
                     .frame(width: 18, height: 18)
                     .shadow(color: .black.opacity(0.2), radius: 2, x: 0, y: 1)
-                if isPending {
-                    Circle()
-                        .strokeBorder(markerColor, style: StrokeStyle(lineWidth: 3, dash: [4, 3]))
-                        .frame(width: 14, height: 14)
-                } else {
-                    Circle()
-                        .fill(markerColor)
-                        .frame(width: 14, height: 14)
-                }
+                Circle()
+                    .fill(markerColor)
+                    .frame(width: 14, height: 14)
             }
         }
     }

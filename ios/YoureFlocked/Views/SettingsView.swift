@@ -474,13 +474,6 @@ struct SettingsView: View {
 
             LabeledContent("Offline Tile Cache", value: cdnCacheSummary)
 
-            if cameraStore.pendingCount > 0 {
-                LabeledContent("Pending Uploads") {
-                    Text("\(cameraStore.pendingCount)")
-                        .foregroundStyle(.orange)
-                }
-            }
-
             Button("Clear Camera Data", role: .destructive) {
                 showClearCacheConfirmation = true
             }

@@ -40,7 +40,6 @@ final class CameraStore {
     // MARK: - State
 
     var cameras: [SurveillanceCamera] = []
-    var pendingCameraIDs: Set<Int64> = []
     var isLoading: Bool = false
     var lastError: Error?
 
@@ -48,8 +47,6 @@ final class CameraStore {
     var lastFetchBounds: BoundingBox?
 
     var nearbyCameras: [(camera: SurveillanceCamera, distance: CLLocationDistance)] = []
-
-    var pendingCount: Int { pendingCameraIDs.count }
 
     // MARK: - Configuration
 
@@ -421,7 +418,6 @@ final class CameraStore {
         guard let container = cacheContainer else { return }
         persistTask?.cancel()
         let snapshot = cameras
-        let pending = pendingCameraIDs
         persistTask = Task.detached(priority: .utility) {
             // Debounce: rapid pan-fetches coalesce into one write.
             try? await Task.sleep(for: .seconds(2))
@@ -432,11 +428,7 @@ final class CameraStore {
                 for row in cached { context.delete(row) }
             }
             for camera in snapshot {
-                let cached = CachedCamera(from: camera)
-                // CachedCamera(from:) defaults isPendingUpload to false;
-                // restore it so pending uploads survive relaunches.
-                cached.isPendingUpload = pending.contains(camera.osmID)
-                context.insert(cached)
+                context.insert(CachedCamera(from: camera))
             }
             try? context.save()
         }
@@ -447,17 +439,14 @@ final class CameraStore {
     @MainActor
     func loadFromCache(container: ModelContainer) async {
         guard cameras.isEmpty else { return }
-        let loaded: ([SurveillanceCamera], Set<Int64>) = await Task.detached(priority: .userInitiated) {
+        let loaded: [SurveillanceCamera] = await Task.detached(priority: .userInitiated) {
             let context = ModelContext(container)
             let descriptor = FetchDescriptor<CachedCamera>()
-            guard let cached = try? context.fetch(descriptor) else { return ([], []) }
-            let cams = cached.map { $0.toSurveillanceCamera() }
-            let pending = Set(cached.filter { $0.isPendingUpload }.map { $0.osmID })
-            return (cams, pending)
+            guard let cached = try? context.fetch(descriptor) else { return [] }
+            return cached.map { $0.toSurveillanceCamera() }
         }.value
         guard cameras.isEmpty else { return }
-        mergeCameras(loaded.0)
-        pendingCameraIDs.formUnion(loaded.1)
+        mergeCameras(loaded)
     }
 
     @MainActor
@@ -506,14 +495,5 @@ final class CameraStore {
             total += Int64(camera.profileID?.utf8.count ?? 0)
         }
         return (cached.count, sizeBytes)
-    }
-
-    func addPendingCamera(_ camera: SurveillanceCamera) {
-        cameras.append(camera)
-        pendingCameraIDs.insert(camera.osmID)
-    }
-
-    func isPending(_ camera: SurveillanceCamera) -> Bool {
-        pendingCameraIDs.contains(camera.osmID)
     }
 }
