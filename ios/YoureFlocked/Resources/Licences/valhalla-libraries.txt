@@ -1,7 +1,7 @@
-Libraries compiled into the Valhalla routing engine (valhalla-mobile 0.6.3), taken from the engine's build manifest (src/vcpkg.json) and the libraries present in the shipped static archive. Licence texts are each project's own licence file, unmodified.
+Libraries compiled into the Valhalla routing engine (valhalla-mobile 0.6.3), taken from the engine's build manifest (src/vcpkg.json, vcpkg baseline f176b58f35a75f9f8f54099cd9df97d2e2793a2e) and the libraries present in the shipped static archive. Licence texts are each project's own licence file at the version the engine was built with, unmodified. Versions of protobuf, Abseil and LZ4 were also confirmed from strings in the shipped archive.
 
 ================================================================
-protobuf: BSD 3-Clause (Google)
+protobuf 4.25.1: BSD 3-Clause (Google)
 ================================================================
 
 Copyright 2008 Google Inc.  All rights reserved.
@@ -37,8 +37,36 @@ of the input file used when generating it.  This code is not
 standalone and requires a support library to be linked with it.  This
 support library is itself covered by the above license.
 
+
 ================================================================
-Abseil (abseil-cpp): Apache License 2.0
+utf8_range (bundled with protobuf 4.25.1): MIT
+================================================================
+
+MIT License
+
+Copyright (c) 2019 Yibo Cai
+Copyright 2022 Google LLC
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================
+Abseil (abseil-cpp) 20240722.0: Apache License 2.0
 ================================================================
 
 
@@ -246,7 +274,7 @@ Abseil (abseil-cpp): Apache License 2.0
 
 
 ================================================================
-LZ4 library: BSD 2-Clause
+LZ4 library 1.10.0: BSD 2-Clause
 ================================================================
 
 LZ4 Library
@@ -275,7 +303,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================
-Boost: Boost Software License 1.0
+Boost 1.85.0: Boost Software License 1.0
 ================================================================
 
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -303,7 +331,7 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================
-robin-hood-hashing: MIT
+robin-hood-hashing 3.11.5: MIT
 ================================================================
 
 MIT License

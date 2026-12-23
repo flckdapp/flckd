@@ -610,6 +610,8 @@ struct SettingsView: View {
                 licenceTextRow("Ferrostar", licence: "BSD-3-Clause",
                                detail: "Turn-by-turn guidance. Bundles Mozilla\u{2019}s UniFFI runtime, which is MPL-2.0.",
                                resource: "ferrostar")
+                licenceTextRow("Ferrostar Rust crates", licence: "MIT, Apache-2.0, MPL-2.0, others",
+                               detail: "The Rust libraries compiled into Ferrostar.", resource: "ferrostar-crates")
                 licenceTextRow("Swift packages", licence: "MIT, BSD-2-Clause",
                                detail: "AnyCodable, Light-Swift-Untar and the Valhalla model types.", resource: "swift-packages")
                 licenceTextRow("xn-ptts", licence: "MIT OR Apache-2.0",
