@@ -1,0 +1,4 @@
+# No team or account here: the team comes from the gitignored
+# ios/Local.xcconfig, and App Store Connect access from an API key
+# (see docs/releasing.md).
+app_identifier("io.vws.app.flckd")

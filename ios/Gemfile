@@ -1,0 +1,4 @@
+source "https://rubygems.org"
+
+# Pinned exactly so the Mac and GitHub Actions run the same fastlane.
+gem "fastlane", "2.242.0"
