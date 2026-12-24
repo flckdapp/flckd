@@ -24,7 +24,6 @@ final class ShortSpeechVariantTests: XCTestCase {
     }
 
     func testOverlongNamedExitPlaysNumberOnlyOrNameFreeWithoutSkipping() async throws {
-        XCTAssertEqual(UIApplication.shared.applicationState, .active)
         let defaults = UserDefaults.standard
         let saved = [VoiceSettings.masterKey, VoiceSettings.directionsKey].map { defaults.object(forKey: $0) }
         defaults.set(true, forKey: VoiceSettings.masterKey); defaults.set(true, forKey: VoiceSettings.directionsKey)
@@ -87,6 +86,7 @@ final class ShortSpeechVariantTests: XCTestCase {
     }
 
     func testRealEngineLongExitRendersShorterAheadAndResolvesWithinOriginalDeadline() async throws {
+        try requireActiveApplicationForRealSpeechEngine()
         let service = PhononSpeechService(applicationActive: { true }, automaticWanted: { true })
         defer { service.endTrip() }
         service.warmUp()
