@@ -109,7 +109,6 @@ struct YoureFlockedApp: App {
                 ) {
                     onboardingProgressRaw = OnboardingProgress.finished.rawValue
                 }
-                .environment(services.locationManager)
                 .environment(services.cameraStore)
                 .environment(services.offlineUpdater)
                 .transition(.opacity)
