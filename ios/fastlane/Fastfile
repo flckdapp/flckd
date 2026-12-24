@@ -66,7 +66,7 @@ lane :checks do
 end
 
 desc "Build, sign and upload to TestFlight, then send the build to every tester group"
-desc "Options: skip_checks:true (local reruns), dry_run:true (archive and a local development export; nothing is sent to App Store Connect),"
+desc "Options: skip_checks:true (local reruns), dry_run:true (archive and a local development export, no build upload),"
 desc "sign_with_api_key:true|false (default true on CI, false locally: Xcode's signed-in account signs)"
 lane :beta do |options|
   dry_run = flag(options[:dry_run])
@@ -74,7 +74,19 @@ lane :beta do |options|
   sign_with_api_key = options.key?(:sign_with_api_key) ? flag(options[:sign_with_api_key]) : ci?
   UI.user_error!("skip_checks is for local reruns; CI always runs the checks") if skip_checks && ci?
 
+  # Everything that can be wrong with the inputs fails here, before the
+  # checks spend half an hour.
+  version = marketing_version
+  check_tag_matches(version)
+  notes = whats_new(allow_empty: dry_run)
+  key = asc_key
+  team = team_id
   ensure_git_status_clean(show_uncommitted_changes: true) unless dry_run
+
+  app_store_connect_api_key(key_id: key[:key_id], issuer_id: key[:issuer_id], key_filepath: key[:path], duration: 1200)
+  app = Spaceship::ConnectAPI::App.find(BUNDLE_ID) || UI.user_error!("No App Store Connect app for #{BUNDLE_ID}")
+  groups = tester_groups(app)
+
   if skip_checks
     UI.important("Skipping checks (skip_checks:true). Run them before shipping something they haven't seen.")
     generate_project
@@ -82,20 +94,11 @@ lane :beta do |options|
     checks
   end
 
-  version = marketing_version
-  check_tag_matches(version)
-  notes = whats_new(allow_empty: dry_run)
-  key = asc_key
-  app_store_connect_api_key(key_id: key[:key_id], issuer_id: key[:issuer_id], key_filepath: key[:path], duration: 1200)
-  app = Spaceship::ConnectAPI::App.find(BUNDLE_ID) || UI.user_error!("No App Store Connect app for #{BUNDLE_ID}")
   number = next_build_number(app)
-  groups = tester_groups(app)
-  team = team_id
-
   out = File.join(OUT_DIR, "build-#{number}")
   FileUtils.rm_rf(out)
   FileUtils.mkdir_p(out)
-  UI.header("You're Flocked #{version} (#{number})#{dry_run ? ' — dry run, nothing is uploaded' : ''}")
+  UI.header("You're Flocked #{version} (#{number})#{dry_run ? ' — dry run, no build upload' : ''}")
 
   revoke = sign_with_api_key && ci?
   certificates_before = revoke ? development_certificate_ids : nil
@@ -112,34 +115,34 @@ lane :beta do |options|
     UI.success("App Store Connect build uploads unchanged (#{uploads_before.size} records before and after)")
   end
 
-  summary = [
-    "version #{version}, build #{number}",
-    "ipa #{ipa}",
-    "internal groups (get every build automatically): #{groups[:automatic].join(', ').then { |s| s.empty? ? 'none' : s }}",
-    "groups to add: #{groups[:add].join(', ').then { |s| s.empty? ? 'none' : s }}",
-    "external testing: #{groups[:external] ? 'yes; the upload submits the build for beta review' : 'no external groups'}"
-  ]
+  summary = distribution_summary(version, number, groups) + ["ipa #{ipa}"]
   File.write(File.join(out, "summary.txt"), summary.join("\n") + "\n\nWhat to Test:\n#{notes}\n")
 
   if dry_run
-    UI.success("Dry run finished. Nothing was sent to App Store Connect.")
+    # The archive's -allowProvisioningUpdates may still create or renew
+    # development certificates and profiles in the developer account.
+    UI.success("Dry run finished. No build upload was created on App Store Connect.")
     summary.each { |line| UI.message(line) }
     next
   end
 
+  # Uploads, waits for processing, sets What to Test and adds the internal
+  # groups. Beta App Review and the external groups come after, separately,
+  # so a review problem can't keep the build from internal testers.
   upload_to_testflight(
     ipa: ipa,
     app_identifier: BUNDLE_ID,
     changelog: notes,
-    groups: groups[:add].empty? ? nil : groups[:add],
-    distribute_external: groups[:external],
-    submit_beta_review: true,
+    groups: groups[:internal].empty? ? nil : groups[:internal],
+    distribute_external: false,
+    submit_beta_review: false,
     uses_non_exempt_encryption: false,
     skip_waiting_for_build_processing: false,
     wait_processing_timeout_duration: 3600
   )
+  UI.success("Build #{number} is on TestFlight for internal testers.")
+  distribute_externally(app, version, number, groups[:external])
   write_step_summary(summary)
-  UI.success("Build #{number} is on TestFlight.")
 end
 
 desc "Local only. Capture iPhone and iPad screenshots, put them on the ButterKit artboards and export previews"
@@ -356,13 +359,54 @@ def tester_groups(app)
   groups = app.get_beta_groups
   UI.user_error!("The app has no TestFlight groups") if groups.empty?
   automatic = groups.select { |g| g.is_internal_group && g.has_access_to_all_builds }
-  add = groups - automatic
+  internal = groups.select { |g| g.is_internal_group } - automatic
+  external = groups.reject(&:is_internal_group)
   groups.each do |g|
-    kind = g.is_internal_group ? "internal" : "external"
-    how = automatic.include?(g) ? "gets every build automatically" : "added to this build"
-    UI.message("TestFlight group '#{g.name}' (#{kind}): #{how}")
+    how = if automatic.include?(g) then "internal, gets every build automatically"
+          elsif internal.include?(g) then "internal, added to the build"
+          else "external, added after the build is submitted for beta review"
+          end
+    UI.message("TestFlight group '#{g.name}': #{how}")
   end
-  { automatic: automatic.map(&:name), add: add.map(&:name), external: add.any? { |g| !g.is_internal_group } }
+  { automatic: automatic.map(&:name), internal: internal.map(&:name), external: external.map(&:name) }
+end
+
+def distribution_summary(version, number, groups)
+  list = ->(names) { names.empty? ? "none" : names.join(", ") }
+  [
+    "version #{version}, build #{number}",
+    "internal groups that get every build: #{list.call(groups[:automatic])}",
+    "internal groups added: #{list.call(groups[:internal])}",
+    "external groups (after beta review submission): #{list.call(groups[:external])}"
+  ]
+end
+
+# Submits the build for Beta App Review and adds it to the external groups.
+# Runs after the internal testers have the build, so a failure here can't
+# keep the build from them.
+def distribute_externally(app, version, number, names)
+  if names.empty?
+    UI.message("No external TestFlight groups; not submitting for Beta App Review.")
+    return
+  end
+  build = Spaceship::ConnectAPI::Build.all(app_id: app.id, version: version, build_number: number.to_s, platform: "IOS").first ||
+          UI.user_error!("Build #{version} (#{number}) is not on App Store Connect")
+  build = Spaceship::ConnectAPI::Build.get(build_id: build.id) unless build.build_beta_detail
+  if build.ready_for_beta_submission?
+    build.post_beta_app_review_submission
+    UI.success("Submitted #{version} (#{number}) for Beta App Review")
+  else
+    UI.message("#{version} (#{number}) is already submitted for Beta App Review")
+  end
+  external = app.get_beta_groups.select { |g| names.include?(g.name) }
+  build.add_beta_groups(beta_groups: external)
+  UI.success("Added #{version} (#{number}) to external groups: #{names.join(', ')}")
+rescue FastlaneCore::Interface::FastlaneError
+  raise
+rescue StandardError => e
+  UI.user_error!("Internal testers have #{version} (#{number}), but external distribution failed: #{e.message}. " \
+                 "Fix it (Beta App Review needs contact details in TestFlight > Test Information), " \
+                 "then add the build to the external groups in App Store Connect.")
 end
 
 def development_certificate_ids
