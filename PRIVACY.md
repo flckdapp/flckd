@@ -268,6 +268,7 @@ your browser and send nothing unless you tap them.
 | "View on OpenStreetMap" | The ID of the camera you were looking at, plus your IP |
 | "View on DeFlock" | The ID of the camera you were looking at, plus your IP |
 | OSM wiki, Atlas of Surveillance, DeFlock source (Settings) | That someone visited, plus your IP |
+| "Camera and road data © OpenStreetMap contributors" (Settings) | That someone visited openstreetmap.org/copyright, plus your IP |
 
 The first two reveal which camera you inspected, which is a hint about where
 you are. They're there because verifying and correcting map data is useful,
@@ -507,7 +508,7 @@ Runtime service URLs in the results are covered by the table above or by
 network requests.
 
 Any build output under `ios/` holds the checked-out packages and will swamp
-that list — this built tree (with `_dd`) answers with 2,011 lines instead of the 31 tracked
+that list — this built tree (with `_dd`) answers with 2,011 lines instead of the 32 tracked
 source lines, two of which are a test's made-up server address. Those counts depend on resolved package sources. Skip
 it with `--exclude-dir`, naming whichever derived-data directory you have
 (`_dd` is what the commands below use, `_build` and `DerivedData` are the
