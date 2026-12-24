@@ -121,7 +121,7 @@ ios/
     ViewModels/
       MapViewModel.swift            map state, filtering, proximity coordination
       CameraStore.swift             central data store
-      OnboardingModel.swift         the first-run screen's page and its two location prompts
+      OnboardingModel.swift         the first-run screen's page and its three permission prompts
     Services/
       AppServices.swift             the app's services, built once per process and shared by every scene
       ProximityMonitor.swift        runs proximity detection on every location fix, with or without a view
@@ -131,7 +131,7 @@ ios/
       OverpassService.swift         fallback camera lookups by grid cell, with retry
       DeFlockCDNService.swift       bulk ALPR tiles from DeFlock's CDN
       LocationManager.swift         location handling and distance checks
-      Onboarding.swift              pure first-run rules: whether to show it, the location page's stage, when a prompt was answered
+      Onboarding.swift              pure first-run rules: whether to show it, and the location page's stage
       ProximityAlertEngine.swift    proximity warnings: hysteresis, cooldown, trip tally
       NotificationManager.swift     local notifications
       ValhallaRoutingService.swift  request building, avoidance, scoring
@@ -382,20 +382,27 @@ means only once location has been allowed.
 
 The location page follows Apple's rule for a screen shown before a
 permission alert: one button, "Continue", which opens the system prompt,
-and no way round it. It asks twice, a tap each. The first tap asks for When
-In Use. If that is granted the page changes to explain "Always" (alerts
-with the phone locked or another app in front), and the second tap asks for
-the upgrade, which iOS shows once ever and not at all after Allow Once.
-Notifications are asked for straight after, because a notification is how
-an alert reaches a locked phone; not at all if location was refused. The
-page then reports what was chosen. `OnboardingLocationStage` works all of
-this out from the permission iOS reports, so it is also right after a trip
-to Settings.
+and no way round it. It asks three times, a tap each. The first tap asks
+for When In Use. If that is granted the page changes to explain "Always"
+(alerts with the phone locked or another app in front), and the second tap
+asks for the upgrade, which iOS shows once ever and not at all after Allow
+Once. The page then says what is set, and its Continue asks for
+notifications, because a notification is how an alert reaches a locked
+phone; not at all if location was refused. `OnboardingLocationStage` works
+the page out from the permission iOS reports, so it is also right after a
+trip to Settings.
 
-Core Location only reports an answer that changes the permission. "Keep
-Only While Using" changes nothing, and an ignored request shows nothing, so
-`SystemPromptWait` takes the scene going inactive and active again as the
-answer, and no prompt within a second and a half as nothing to wait for.
+No prompt is opened on the strength of the one before having been
+answered, because the app can't tell. Core Location reports an answer only
+if it changes the permission, and "Keep Only While Using" changes nothing.
+A prompt doesn't reliably make the scene inactive while it is up (iOS 27
+simulator: nothing, or a few milliseconds as it closes). And asking for
+notifications while the Always prompt is showing takes that prompt off the
+screen, with the notification request never returning. An earlier version
+chained the prompts on those signals and a timer, and anyone who read the
+Always prompt for more than a second and a half was left on a page whose
+button did nothing. The one thing taken as a sign now is a tap on Continue
+itself: a prompt covers the button, so a tap means no prompt is on screen.
 
 `OnboardingGate` decides at launch whether to show the screen, from a
 stored `OnboardingProgress` and the permission. Someone who granted location

@@ -108,42 +108,24 @@ final class OnboardingLocationStageTests: XCTestCase {
         }
     }
 
-    /// Notifications are asked for only when an alert could happen.
-    func testNotificationsAreWorthAskingForOnlyWithLocation() {
-        XCTAssertTrue(OnboardingLocationStage.always.locationAllowed)
-        XCTAssertTrue(OnboardingLocationStage.whileUsing.locationAllowed)
-        XCTAssertTrue(OnboardingLocationStage.askAlways.locationAllowed)
-        XCTAssertFalse(OnboardingLocationStage.off.locationAllowed)
-        XCTAssertFalse(OnboardingLocationStage.askWhileUsing.locationAllowed)
-    }
-}
-
-/// Telling that a system prompt was answered when the permission didn't change.
-final class SystemPromptWaitTests: XCTestCase {
-
-    func testAPromptIsAnsweredWhenTheSceneComesBack() {
-        var wait = SystemPromptWait()
-        XCTAssertFalse(wait.sceneBecame(active: false))
-        XCTAssertFalse(wait.neverAppeared)
-        XCTAssertTrue(wait.sceneBecame(active: true))
+    /// Notifications are asked for once the location answer is in, and
+    /// only when an alert could happen.
+    func testNotificationsFollowALocationAnswerThatAllowsAlerts() {
+        XCTAssertTrue(OnboardingLocationStage.always.asksNotificationsNext(alreadyAsked: false))
+        XCTAssertTrue(OnboardingLocationStage.whileUsing.asksNotificationsNext(alreadyAsked: false))
+        XCTAssertFalse(OnboardingLocationStage.off.asksNotificationsNext(alreadyAsked: false))
     }
 
-    /// The scene reporting active with no prompt before it is not an answer.
-    func testActiveAloneIsNotAnAnswer() {
-        var wait = SystemPromptWait()
-        XCTAssertFalse(wait.sceneBecame(active: true))
-        XCTAssertTrue(wait.neverAppeared)
+    /// Never while a location prompt is still to come: asking for
+    /// notifications over the Always prompt takes that prompt away.
+    func testNotificationsNeverComeBeforeTheLocationPrompts() {
+        XCTAssertFalse(OnboardingLocationStage.askWhileUsing.asksNotificationsNext(alreadyAsked: false))
+        XCTAssertFalse(OnboardingLocationStage.askAlways.asksNotificationsNext(alreadyAsked: false))
     }
 
-    /// Inactive, then background, then active: still one answer, at the end.
-    func testSeveralInactiveReportsStillWaitForActive() {
-        var wait = SystemPromptWait()
-        XCTAssertFalse(wait.sceneBecame(active: false))
-        XCTAssertFalse(wait.sceneBecame(active: false))
-        XCTAssertTrue(wait.sceneBecame(active: true))
-    }
-
-    func testAFreshWaitHasSeenNothing() {
-        XCTAssertTrue(SystemPromptWait().neverAppeared)
+    func testNotificationsAreAskedForOnce() {
+        for stage in [OnboardingLocationStage.always, .whileUsing, .off, .askWhileUsing, .askAlways] {
+            XCTAssertFalse(stage.asksNotificationsNext(alreadyAsked: true), "\(stage)")
+        }
     }
 }

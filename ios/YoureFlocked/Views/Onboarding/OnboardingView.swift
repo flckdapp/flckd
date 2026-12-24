@@ -11,7 +11,6 @@ struct OnboardingView: View {
     let onFinish: () -> Void
 
     @Environment(LocationManager.self) private var locationManager
-    @Environment(\.scenePhase) private var scenePhase
     @State private var model: OnboardingModel
 
     init(locationManager: LocationManager, notificationManager: NotificationManager, onFinish: @escaping () -> Void) {
@@ -26,7 +25,12 @@ struct OnboardingView: View {
                 .navigationDestination(for: OnboardingModel.Page.self) { page in
                     switch page {
                     case .location:
-                        OnboardingLocationPage(stage: model.locationStage) { model.continueFromLocation() }
+                        OnboardingLocationPage(
+                            stage: model.locationStage,
+                            opensPrompt: model.locationPageOpensPrompt,
+                            notificationsNext: model.locationStage.asksNotificationsNext(
+                                alreadyAsked: model.notificationsRequested)
+                        ) { model.continueFromLocation() }
                     case .region:
                         OnboardingRegionPage { model.show(.safety) }
                     case .safety:
@@ -36,9 +40,6 @@ struct OnboardingView: View {
         }
         .tint(OnboardingPalette.accent)
         .background(OnboardingPalette.slate.ignoresSafeArea())
-        .onChange(of: scenePhase) { _, phase in
-            model.sceneBecame(active: phase == .active)
-        }
         .onChange(of: locationManager.authorizationStatus) { _, _ in
             model.authorizationChanged()
         }
@@ -133,12 +134,16 @@ private struct OnboardingWelcomePage: View {
 
 private struct OnboardingLocationPage: View {
     let stage: OnboardingLocationStage
+    /// Continue opens a system prompt: location, Always or notifications.
+    let opensPrompt: Bool
+    /// Continue opens the notification prompt.
+    let notificationsNext: Bool
     let onContinue: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        OnboardingPage(step: 2, hidesBack: stage.opensSystemPrompt) {
+        OnboardingPage(step: 2, hidesBack: opensPrompt) {
             Group {
                 switch stage {
                 case .askWhileUsing: askWhileUsing
@@ -151,13 +156,12 @@ private struct OnboardingLocationPage: View {
             .transition(.opacity)
             .id(stage)
         } actions: {
-            // On the two pre-alert stages this is the only button, and it
-            // opens the system prompt (Apple's rule for a screen shown
-            // before a permission alert).
+            // While Continue opens a system prompt it is the only button
+            // (Apple's rule for a screen shown before a permission alert).
             Button("Continue", action: onContinue)
                 .buttonStyle(OnboardingPrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
-            if stage == .whileUsing || stage == .off {
+            if !opensPrompt, stage == .whileUsing || stage == .off {
                 Button("Open Settings", action: openSettings)
                     .buttonStyle(OnboardingSecondaryButtonStyle())
             }
@@ -205,11 +209,6 @@ private struct OnboardingLocationPage: View {
             .padding(.bottom, 28)
         VStack(alignment: .leading, spacing: 22) {
             OnboardingPoint(
-                symbol: "hand.tap",
-                title: "Two more questions from iOS.",
-                text: "Whether to change location access to Always, then whether to allow notifications. A notification is how an alert reaches a locked phone. It\u{2019}s made on your phone; there\u{2019}s no push server."
-            )
-            OnboardingPoint(
                 symbol: "arrow.triangle.branch",
                 title: "Either answer works.",
                 text: "Keep \u{201C}While Using\u{201D} and the map and route planner still work. You just won\u{2019}t get alerts unless the app is open."
@@ -220,6 +219,11 @@ private struct OnboardingLocationPage: View {
                 text: "In the background your location is still only compared with cameras on your phone, and iOS shows an indicator while the app is using it."
             )
         }
+        .padding(.bottom, 24)
+        Text("Continue opens the iOS question about Always. Notifications are a separate question, after it.")
+            .font(.footnote)
+            .foregroundStyle(OnboardingPalette.tertiaryText)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
@@ -230,7 +234,7 @@ private struct OnboardingLocationPage: View {
         Text("It\u{2019}s set to Always, so alerts reach you with the phone locked or another app in front.")
             .onboardingLead()
             .padding(.bottom, 28)
-        onPhonePoint
+        settledPoints
     }
 
     @ViewBuilder
@@ -241,7 +245,7 @@ private struct OnboardingLocationPage: View {
         Text("It\u{2019}s set to While Using, so you\u{2019}ll get alerts while the app is open. For alerts with the phone locked, choose Always in Settings.")
             .onboardingLead()
             .padding(.bottom, 28)
-        onPhonePoint
+        settledPoints
     }
 
     @ViewBuilder
@@ -253,6 +257,20 @@ private struct OnboardingLocationPage: View {
             .onboardingLead()
             .padding(.bottom, 28)
         onPhonePoint
+    }
+
+    /// With location allowed: what Continue asks next, while it still asks.
+    private var settledPoints: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            if notificationsNext {
+                OnboardingPoint(
+                    symbol: "bell.badge",
+                    title: "One more question: notifications.",
+                    text: "A notification is how an alert reaches a locked phone. It\u{2019}s made on your phone; there\u{2019}s no push server."
+                )
+            }
+            onPhonePoint
+        }
     }
 
     private var onPhonePoint: some View {

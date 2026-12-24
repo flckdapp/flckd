@@ -409,12 +409,12 @@ camera rather than after. If you grant "While Using" instead, the map and
 route planner still work, but background alerts won't.
 
 The first time you open the app, a first-run screen explains this before
-iOS asks anything. iOS asks only when you tap Continue on it: first for
-"While Using", then, after a second tap, for "Always" and for
-notifications. Until you allow location there the app has no position and
-asks for no camera data, and the map isn't loaded until the screen is
-finished. If you choose "Allow Once", iOS forgets the answer when the app
-closes, and the app asks again the next time it opens.
+iOS asks anything. iOS asks only when you tap Continue on it, a tap for
+each question: "While Using", then "Always", then notifications. Until you
+allow location there the app has no position and asks for no camera data,
+and the map isn't loaded until the screen is finished. If you choose "Allow
+Once", iOS forgets the answer when the app closes, and the app asks again
+the next time it opens.
 
 Turn-by-turn guidance reads the same stream. While a trip is running, or
 while the app's map is on a CarPlay screen, the app asks for a fix every

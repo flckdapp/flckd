@@ -57,7 +57,8 @@ enum OnboardingGate {
 ///
 /// The two `ask` stages are pre-alert screens in Apple's sense: one button,
 /// which opens the system prompt, and no way round it. The rest report an
-/// answer and only move on.
+/// answer; with location allowed, the first Continue from there opens the
+/// notification prompt, so until then they are pre-alert screens too.
 enum OnboardingLocationStage: Equatable, Sendable {
     /// Before the first prompt: While Using the App, Once, or Don't Allow.
     case askWhileUsing
@@ -90,39 +91,10 @@ enum OnboardingLocationStage: Equatable, Sendable {
         self == .askWhileUsing || self == .askAlways
     }
 
-    /// Whether the app can read location at all, so notifications are worth
-    /// asking for.
-    var locationAllowed: Bool {
-        self == .askAlways || self == .always || self == .whileUsing
+    /// Whether the page's Continue opens the notification prompt: once the
+    /// location answer is in, if it allows an alert at all, and only the
+    /// first time.
+    func asksNotificationsNext(alreadyAsked: Bool) -> Bool {
+        (self == .always || self == .whileUsing) && !alreadyAsked
     }
-}
-
-/// Tells when a system permission prompt has been answered.
-///
-/// Core Location reports an answer only if it changes the permission:
-/// "Keep Only While Using" on the Always prompt changes nothing, and iOS
-/// ignores the Always request altogether after Allow Once or once it has
-/// been asked before. A prompt does make the scene inactive while it is up,
-/// so the answer is the scene going inactive and then active again; and if
-/// the scene never left active by the end of a short grace period, no prompt
-/// came and there is nothing to wait for.
-struct SystemPromptWait: Equatable, Sendable {
-
-    /// How long a prompt is given to appear.
-    static let grace: Duration = .milliseconds(1500)
-
-    private(set) var appeared = false
-
-    /// Feeds a scene phase change. Returns true when the prompt has come
-    /// and gone.
-    mutating func sceneBecame(active: Bool) -> Bool {
-        if !active {
-            appeared = true
-            return false
-        }
-        return appeared
-    }
-
-    /// At the end of the grace period: whether no prompt ever appeared.
-    var neverAppeared: Bool { !appeared }
 }
