@@ -1,0 +1,733 @@
+# Release lanes for You're Flocked. docs/releasing.md says what each one does
+# and what it needs. Run from ios/: `bundle exec fastlane <lane>`.
+#
+# The same lanes run on the owner's Mac and on GitHub Actions. Everything they
+# write goes under ios/_release/, which is gitignored.
+
+require "fileutils"
+require "json"
+require "shellwords"
+require "time"
+require "yaml"
+require_relative "butterkit"
+
+default_platform(:ios)
+skip_docs
+
+FASTLANE_DIR = File.expand_path(__dir__)
+IOS_DIR = File.expand_path("..", FASTLANE_DIR)
+REPO_DIR = File.expand_path("..", IOS_DIR)
+OUT_DIR = File.join(IOS_DIR, "_release")
+PROJECT = File.join(IOS_DIR, "YoureFlocked.xcodeproj")
+SCHEME = "YoureFlocked"
+BUNDLE_ID = "io.vws.app.flckd"
+WHATS_NEW = File.join(FASTLANE_DIR, "whats_new.txt")
+STORE_SCREENS = File.join(FASTLANE_DIR, "store_screens.json")
+PHONON_BUNDLE = File.join(IOS_DIR, "_phonon", "Models", "bundle.json")
+# Homebrew's rsync breaks `xcodebuild -exportArchive` ("Copy failed"). Put
+# Apple's rsync first on PATH whenever xcodebuild runs, and only rsync:
+# moving all of /usr/bin first would hand Ruby tools the system Ruby.
+TOOL_SHIMS = File.join(OUT_DIR, "bin")
+# Must match the string the "Assert no diagnostics in release builds" phase in
+# project.yml looks for. See AGENTS.md.
+DIAGNOSTICS_SENTINEL = "FLCKD_DIAGNOSTICS_PRESENT_DO_NOT_SHIP".freeze
+# A simulator both the Mac and the GitHub runner image have. The newest iOS
+# runtime that has it wins.
+TEST_DEVICE = ENV.fetch("FLCKD_TEST_DEVICE", "iPhone 17")
+# App Store Connect caps "What to Test" at 4,000 bytes.
+WHATS_NEW_LIMIT = 4000
+# The ButterKit sandbox can always read and write here; the Agent Import
+# Folder is not needed. See docs/releasing.md.
+BUTTERKIT_STAGING = File.expand_path("~/Library/Group Containers/group.app.butterkit/MCPAssets/flckd")
+# Screenshot sizes App Store Connect accepts for the two required sets:
+# iPhone with Dynamic Island (medium display) and iPad 13-inch.
+# developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications
+REQUIRED_ARTBOARD_SIZES = {
+  "iphone" => [[1206, 2622], [1179, 2556]],
+  "ipad" => [[2064, 2752], [2048, 2732]]
+}.freeze
+
+# The App Store Connect display types for those two sets.
+REQUIRED_SCREENSHOT_SETS = {
+  "APP_IPHONE_61" => "iPhone with Dynamic Island (medium display)",
+  "APP_IPAD_PRO_3GEN_129" => "iPad 13-inch"
+}.freeze
+
+# ---------------------------------------------------------------- lanes ----
+
+desc "Privacy hook, project generation, Release simulator build with the diagnostics sentinel, then the full unit test suite"
+lane :checks do
+  run_privacy_hook
+  generate_project
+  release_simulator_build
+  unit_tests
+end
+
+desc "Build, sign and upload to TestFlight, then send the build to every tester group"
+desc "Options: skip_checks:true (local reruns), dry_run:true (archive and a local development export; nothing is sent to App Store Connect),"
+desc "sign_with_api_key:true|false (default true on CI, false locally: Xcode's signed-in account signs)"
+lane :beta do |options|
+  dry_run = flag(options[:dry_run])
+  skip_checks = flag(options[:skip_checks])
+  sign_with_api_key = options.key?(:sign_with_api_key) ? flag(options[:sign_with_api_key]) : ci?
+  UI.user_error!("skip_checks is for local reruns; CI always runs the checks") if skip_checks && ci?
+
+  ensure_git_status_clean(show_uncommitted_changes: true) unless dry_run
+  if skip_checks
+    UI.important("Skipping checks (skip_checks:true). Run them before shipping something they haven't seen.")
+    generate_project
+  else
+    checks
+  end
+
+  version = marketing_version
+  check_tag_matches(version)
+  notes = whats_new(allow_empty: dry_run)
+  key = asc_key
+  app_store_connect_api_key(key_id: key[:key_id], issuer_id: key[:issuer_id], key_filepath: key[:path], duration: 1200)
+  app = Spaceship::ConnectAPI::App.find(BUNDLE_ID) || UI.user_error!("No App Store Connect app for #{BUNDLE_ID}")
+  number = next_build_number(app)
+  groups = tester_groups(app)
+  team = team_id
+
+  out = File.join(OUT_DIR, "build-#{number}")
+  FileUtils.rm_rf(out)
+  FileUtils.mkdir_p(out)
+  UI.header("You're Flocked #{version} (#{number})#{dry_run ? ' — dry run, nothing is uploaded' : ''}")
+
+  revoke = sign_with_api_key && ci?
+  certificates_before = revoke ? development_certificate_ids : nil
+  uploads_before = dry_run ? build_upload_ids(app) : nil
+  begin
+    ipa = archive_and_export(out: out, number: number, team: team, key: (sign_with_api_key ? key : nil), dry_run: dry_run)
+  ensure
+    revoke_certificates_created_since(certificates_before) if revoke
+  end
+  verify_ipa(ipa, version, number, distribution: !dry_run)
+  if dry_run
+    created = build_upload_ids(app) - uploads_before
+    UI.user_error!("The dry run created #{created.size} build upload record(s) on App Store Connect. It must not.") unless created.empty?
+    UI.success("App Store Connect build uploads unchanged (#{uploads_before.size} records before and after)")
+  end
+
+  summary = [
+    "version #{version}, build #{number}",
+    "ipa #{ipa}",
+    "internal groups (get every build automatically): #{groups[:automatic].join(', ').then { |s| s.empty? ? 'none' : s }}",
+    "groups to add: #{groups[:add].join(', ').then { |s| s.empty? ? 'none' : s }}",
+    "external testing: #{groups[:external] ? 'yes; the upload submits the build for beta review' : 'no external groups'}"
+  ]
+  File.write(File.join(out, "summary.txt"), summary.join("\n") + "\n\nWhat to Test:\n#{notes}\n")
+
+  if dry_run
+    UI.success("Dry run finished. Nothing was sent to App Store Connect.")
+    summary.each { |line| UI.message(line) }
+    next
+  end
+
+  upload_to_testflight(
+    ipa: ipa,
+    app_identifier: BUNDLE_ID,
+    changelog: notes,
+    groups: groups[:add].empty? ? nil : groups[:add],
+    distribute_external: groups[:external],
+    submit_beta_review: true,
+    uses_non_exempt_encryption: false,
+    skip_waiting_for_build_processing: false,
+    wait_processing_timeout_duration: 3600
+  )
+  write_step_summary(summary)
+  UI.success("Build #{number} is on TestFlight.")
+end
+
+desc "Local only. Capture iPhone and iPad screenshots, put them on the ButterKit artboards and export previews"
+desc "Options: upload:true (also upload screenshots and metadata to the editable App Store version),"
+desc "skip_capture:true (reuse the last capture), allow_simulator_shutdown:true (see docs/releasing.md)"
+lane :store do |options|
+  UI.user_error!("The store lane drives ButterKit and the simulators on the owner's Mac; it doesn't run on CI.") if ci?
+  upload = flag(options[:upload])
+  config = JSON.parse(File.read(STORE_SCREENS))
+  version = marketing_version
+
+  # Fail on ButterKit problems before spending half an hour on the capture.
+  ButterKit.open do |butterkit|
+    document_id, artboards = butterkit_document(butterkit, config)
+    check_artboards(config, artboards)
+    check_butterkit_credentials(butterkit, required: upload)
+    UI.message("ButterKit has #{document_id} open with #{artboards.size} artboards.")
+  end
+
+  shots_dir = File.join(OUT_DIR, "screenshots")
+  unless flag(options[:skip_capture])
+    check_simulators_idle(config) unless flag(options[:allow_simulator_shutdown])
+    capture_store_screenshots(config, shots_dir)
+  end
+  shots = collect_shots(config, shots_dir)
+
+  ButterKit.open do |butterkit|
+    document_id, artboards = butterkit_document(butterkit, config)
+    place_shots(butterkit, document_id, artboards, config, shots)
+    previews = export_previews(butterkit, document_id, config)
+    UI.success("Previews for a visual check: #{File.dirname(previews.first)}")
+    previews.each { |path| UI.message("  #{File.basename(path)}") }
+
+    unless upload
+      UI.important("Stopped after the previews. The ButterKit document has the new screens but is not saved.")
+      UI.important("Check the previews, then run `bundle exec fastlane store skip_capture:true upload:true`.")
+      next
+    end
+
+    check_butterkit_credentials(butterkit, required: true)
+    version_id = editable_app_store_version(butterkit, version)
+    butterkit.call("document_save", { documentId: document_id })
+    # Name the artboards: left to itself ButterKit uploads every artboard it
+    # thinks fits the platform. iPhone and iPad sets both live in the iOS
+    # version, as separate display types.
+    artboard_ids = config.fetch("artboards").map { |board| board.fetch("id") }
+    butterkit.call("asc_upload_screenshots", { documentId: document_id, appStoreVersionId: version_id, locale: config.fetch("locale"), platform: "IOS", artboardIds: artboard_ids }, timeout: 1800)
+    butterkit.call("asc_upload_metadata", { documentId: document_id, appStoreVersionId: version_id, locale: config.fetch("locale") }, timeout: 600)
+    check_required_screenshot_sets(version, config.fetch("locale"))
+    UI.success("Uploaded screenshots and metadata for #{config.fetch('locale')} to App Store version #{version}.")
+  end
+end
+
+# -------------------------------------------------------------- checks -----
+
+def run_privacy_hook
+  UI.header("Location privacy hook")
+  sh(File.join(REPO_DIR, "scripts", "githooks", "pre-commit").shellescape, "--all")
+end
+
+def generate_project
+  UI.header("XcodeGen")
+  ensure_phonon
+  Dir.chdir(IOS_DIR) { sh("xcodegen", "generate") }
+end
+
+def ensure_phonon
+  return if File.exist?(PHONON_BUNDLE)
+
+  UI.message("ios/_phonon is missing; fetching the pinned Phonon model.")
+  Dir.chdir(REPO_DIR) { sh("uv", "run", "scripts/voice-model/fetch_phonon.py") }
+  UI.user_error!("fetch_phonon.py did not produce #{PHONON_BUNDLE}") unless File.exist?(PHONON_BUNDLE)
+end
+
+def release_simulator_build
+  UI.header("Release simulator build with the diagnostics sentinel")
+  derived = File.join(OUT_DIR, "dd-checks")
+  xcodebuild(["-project", PROJECT, "-scheme", SCHEME, "-configuration", "Release",
+              "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", derived, "build"],
+             "release-simulator-build")
+  # The build phase already greps the binary; check the artefact here too, so
+  # a phase that silently skipped (no binary) can't pass.
+  binary = File.join(derived, "Build", "Products", "Release-iphonesimulator", "YoureFlocked.app", "YoureFlocked")
+  UI.user_error!("Release build produced no binary at #{binary}") unless File.exist?(binary)
+  assert_no_sentinel(binary)
+end
+
+def unit_tests
+  UI.header("Unit tests (YoureFlockedTests) on #{TEST_DEVICE}")
+  derived = File.join(OUT_DIR, "dd-checks")
+  results = File.join(logs_dir, "unit-tests-#{stamp}.xcresult")
+  args = ["-project", PROJECT, "-scheme", SCHEME, "-configuration", "Debug",
+          "-destination", "platform=iOS Simulator,id=#{simulator_id(TEST_DEVICE)}",
+          "-derivedDataPath", derived, "-resultBundlePath", results,
+          "-test-timeouts-enabled", "YES", "-maximum-test-execution-time-allowance", "60",
+          "-only-testing:YoureFlockedTests", "test"]
+  # The scheme sets these for the test action too; repeat them so a scheme
+  # edit can't make the speech tests audible.
+  env = { "FLCKD_TEST_SILENT_AUDIO" => "1", "TEST_RUNNER_FLCKD_TEST_SILENT_AUDIO" => "1" }
+  xcodebuild(args, "unit-tests", env: env, retry_simulator_launch: true)
+end
+
+# ---------------------------------------------------------------- beta -----
+
+# A real run exports for App Store Connect. That export method makes Xcode
+# create a build upload record on App Store Connect for the version and
+# number, even with destination "export", so a dry run exports a development
+# build instead: same archive, signed locally, nothing sent.
+def archive_and_export(out:, number:, team:, key:, dry_run: false)
+  UI.header(dry_run ? "Archive and a local development export" : "Archive and export")
+  # A build-time override, never a commit: -xcconfig outranks the target
+  # settings in project.yml, and gym passes it to the archive step only.
+  xcconfig = File.join(out, "build-number.xcconfig")
+  File.write(xcconfig, "CURRENT_PROJECT_VERSION = #{number}\n")
+  xcargs = ["-allowProvisioningUpdates"]
+  if key
+    xcargs += ["-authenticationKeyPath", key[:path], "-authenticationKeyID", key[:key_id], "-authenticationKeyIssuerID", key[:issuer_id]]
+  end
+  with_system_path do
+    build_app(
+      project: PROJECT,
+      scheme: SCHEME,
+      configuration: "Release",
+      clean: true,
+      output_directory: out,
+      output_name: "YoureFlocked",
+      archive_path: File.join(out, "YoureFlocked.xcarchive"),
+      derived_data_path: File.join(OUT_DIR, "dd-archive"),
+      buildlog_path: File.join(out, "logs"),
+      xcconfig: xcconfig,
+      xcargs: xcargs.shelljoin,
+      skip_profile_detection: true,
+      export_team_id: team,
+      # gym only accepts the older names; xcodebuild reads "app-store" as
+      # app-store-connect and "development" as debugging.
+      export_method: dry_run ? "development" : "app-store",
+      export_options: dry_run ? {
+        destination: "export",
+        signingStyle: "automatic",
+        teamID: team
+      } : {
+        destination: "export",
+        signingStyle: "automatic",
+        teamID: team,
+        uploadSymbols: true,
+        manageAppVersionAndBuildNumber: false
+      }
+    )
+  end
+  ipa = File.join(out, "YoureFlocked.ipa")
+  UI.user_error!("No IPA at #{ipa}") unless File.exist?(ipa)
+  ipa
+end
+
+# Opens the IPA and checks what is about to ship: the versions, the CarPlay
+# entitlement, distribution signing, and no diagnostics. A dry run's
+# development export is checked for everything but distribution signing.
+def verify_ipa(ipa, version, number, distribution: true)
+  UI.header("Verify the IPA")
+  dir = File.join(File.dirname(ipa), "ipa-check")
+  FileUtils.rm_rf(dir)
+  FileUtils.mkdir_p(dir)
+  sh("ditto", "-x", "-k", ipa, dir, log: false)
+  app = File.join(dir, "Payload", "YoureFlocked.app")
+  widget = File.join(app, "PlugIns", "YoureFlockedWidgets.appex")
+  [app, widget].each do |bundle|
+    plist = File.join(bundle, "Info.plist")
+    short = sh("/usr/libexec/PlistBuddy", "-c", "Print :CFBundleShortVersionString", plist, log: false).strip
+    build = sh("/usr/libexec/PlistBuddy", "-c", "Print :CFBundleVersion", plist, log: false).strip
+    UI.user_error!("#{File.basename(bundle)} is #{short} (#{build}), expected #{version} (#{number})") unless short == version && build == number.to_s
+    authority = `/usr/bin/codesign -dvv #{bundle.shellescape} 2>&1`
+    expected = distribution ? "Apple Distribution" : "Apple Development"
+    UI.user_error!("#{File.basename(bundle)} is not signed with #{expected}") unless authority.include?("Authority=#{expected}")
+  end
+  exempt = sh("/usr/libexec/PlistBuddy", "-c", "Print :ITSAppUsesNonExemptEncryption", File.join(app, "Info.plist"), log: false).strip
+  UI.user_error!("ITSAppUsesNonExemptEncryption must be false in the app's Info.plist") unless exempt == "false"
+  entitlements = `/usr/bin/codesign -d --entitlements - --xml #{app.shellescape} 2>/dev/null`
+  UI.user_error!("The signed app lost com.apple.developer.carplay-maps") unless entitlements.include?("com.apple.developer.carplay-maps")
+  if distribution && entitlements =~ %r{<key>get-task-allow</key>\s*<true/>}
+    UI.user_error!("The signed app is debuggable (get-task-allow)")
+  end
+  assert_no_sentinel(File.join(app, "YoureFlocked"))
+  kind = distribution ? "distribution" : "development (dry run)"
+  UI.success("#{version} (#{number}): versions, #{kind} signing, CarPlay entitlement and sentinel check out")
+end
+
+# App Store Connect needs a build number it hasn't seen for this app. Builds 1
+# to 6 went out under 0.1.0, and a number can't be reused within a version, so
+# take the highest number the app has ever used, in any version and any state
+# (including failed and pending uploads), and add one. project.yml's value is
+# a floor in case the API returns nothing.
+def next_build_number(app)
+  numbers = Spaceship::ConnectAPI::Build.all(app_id: app.id, sort: "-uploadedDate", limit: 200).map(&:version)
+  numbers += Spaceship::ConnectAPI.get_build_uploads(app_id: app.id, limit: 200).map(&:cf_build_version)
+  numbers << project_settings.fetch("CURRENT_PROJECT_VERSION").to_s
+  integers = numbers.compact.map(&:to_s).select { |n| n.match?(/\A\d+\z/) }.map(&:to_i)
+  UI.user_error!("Build numbers on App Store Connect aren't plain integers: #{numbers.uniq.inspect}") if integers.empty?
+  (integers.max + 1).tap { |n| UI.message("Highest build number in use is #{integers.max}; this build is #{n}") }
+end
+
+# Read-only: the IDs of every build upload record the app has.
+def build_upload_ids(app)
+  Spaceship::ConnectAPI.get_build_uploads(app_id: app.id, limit: 200).map(&:id)
+end
+
+# Every TestFlight group, looked up now so a new group gets builds without a
+# code change. Internal groups with access to all builds receive every build
+# on their own and can't be assigned one, so they're reported, not added.
+def tester_groups(app)
+  groups = app.get_beta_groups
+  UI.user_error!("The app has no TestFlight groups") if groups.empty?
+  automatic = groups.select { |g| g.is_internal_group && g.has_access_to_all_builds }
+  add = groups - automatic
+  groups.each do |g|
+    kind = g.is_internal_group ? "internal" : "external"
+    how = automatic.include?(g) ? "gets every build automatically" : "added to this build"
+    UI.message("TestFlight group '#{g.name}' (#{kind}): #{how}")
+  end
+  { automatic: automatic.map(&:name), add: add.map(&:name), external: add.any? { |g| !g.is_internal_group } }
+end
+
+def development_certificate_ids
+  Spaceship::ConnectAPI::Certificate.all(filter: { certificateType: "DEVELOPMENT,IOS_DEVELOPMENT" }).map(&:id)
+end
+
+# On a fresh runner Xcode signs the archive with a new Apple Development
+# certificate it creates through the API key; its private key dies with the
+# runner, and a team may only hold a couple of them. Revoke the ones this run
+# created, and nothing else.
+def revoke_certificates_created_since(before)
+  return if before.nil?
+
+  created = Spaceship::ConnectAPI::Certificate.all(filter: { certificateType: "DEVELOPMENT,IOS_DEVELOPMENT" })
+                                              .reject { |c| before.include?(c.id) }
+                                              .select { |c| c.name.to_s.include?("Created via API") || c.display_name.to_s.include?("Created via API") }
+  created.each do |certificate|
+    certificate.delete!
+    UI.message("Revoked the development certificate this run created (#{certificate.display_name || certificate.name})")
+  end
+rescue StandardError => e
+  UI.error("Could not revoke this run's development certificate: #{e.message}. Revoke 'Created via API' development certificates in the developer portal.")
+end
+
+# --------------------------------------------------------------- store -----
+
+def capture_store_screenshots(config, shots_dir)
+  UI.header("Capture screenshots")
+  test_file = File.join(IOS_DIR, "YoureFlockedUITests", "AppStoreScreenshotTests.swift")
+  places = File.join(IOS_DIR, "YoureFlockedUITests", "ScreenshotPlaces.json")
+  unless File.exist?(test_file) && File.exist?(File.join(IOS_DIR, "YoureFlockedUITests", "SnapshotHelper.swift"))
+    UI.user_error!("The screenshot test lives only on your Mac (ios/YoureFlockedUITests is gitignored). Missing: #{test_file} or SnapshotHelper.swift. See docs/releasing.md.")
+  end
+  UI.user_error!("Fill in #{places} first (see docs/releasing.md)") unless File.exist?(places)
+
+  generate_project
+  devices = config.fetch("simulators").values.map { |sim| ensure_store_simulator(sim) }
+  with_system_path do
+    capture_screenshots(
+      project: PROJECT,
+      scheme: SCHEME,
+      configuration: "Debug",
+      devices: devices,
+      languages: [config.fetch("locale")],
+      output_directory: shots_dir,
+      clear_previous_screenshots: true,
+      only_testing: ["YoureFlockedUITests/AppStoreScreenshotTests"],
+      derived_data_path: File.join(OUT_DIR, "dd-store"),
+      buildlog_path: File.join(OUT_DIR, "logs", "store"),
+      headless: true,
+      skip_open_summary: true,
+      override_status_bar: true,
+      erase_simulator: false,
+      reinstall_app: false,
+      number_of_retries: 0,
+      stop_after_first_error: true
+    )
+  end
+end
+
+# fastlane's screenshot tool quits Simulator.app and shuts down every booted
+# simulator before it starts, which would kill anything else using them.
+def check_simulators_idle(config)
+  ours = config.fetch("simulators").values.map { |sim| sim.fetch("name") }
+  booted = JSON.parse(`xcrun simctl list devices booted --json`).fetch("devices").values.flatten.map { |d| d["name"] } - ours
+  busy = []
+  busy << "Simulator.app is open" if system("pgrep", "-x", "Simulator", out: File::NULL, err: File::NULL)
+  busy << "booted: #{booted.join(', ')}" unless booted.empty?
+  return if busy.empty?
+
+  UI.user_error!("fastlane's screenshot tool shuts down every simulator before it starts (#{busy.join('; ')}). " \
+                 "Let them finish, or pass allow_simulator_shutdown:true.")
+end
+
+# A simulator only the store lane uses, so the downloaded region pack stays
+# between runs and no other simulator is touched. Never opens Simulator.app.
+def simulator_id(name)
+  devices = JSON.parse(`xcrun simctl list devices available --json`).fetch("devices")
+  candidates = devices.flat_map do |runtime, list|
+    version = runtime[/iOS-(\d+(?:-\d+)*)\z/, 1]
+    next [] unless version
+
+    list.select { |d| d["name"] == name }.map { |d| [Gem::Version.new(version.tr("-", ".")), d["udid"]] }
+  end
+  best = candidates.max_by(&:first) || UI.user_error!("No available '#{name}' simulator. Set FLCKD_TEST_DEVICE to one you have.")
+  UI.message("Testing on #{name}, iOS #{best.first} (#{best.last})")
+  best.last
+end
+
+def ensure_store_simulator(sim)
+  name = sim.fetch("name")
+  listing = JSON.parse(`xcrun simctl list devices available --json`)
+  exists = listing.fetch("devices").values.flatten.any? { |d| d["name"] == name }
+  unless exists
+    runtimes = JSON.parse(`xcrun simctl list runtimes available --json`).fetch("runtimes")
+                   .select { |r| r["platform"] == "iOS" || r["identifier"].to_s.include?("iOS") }
+    runtime = runtimes.max_by { |r| Gem::Version.new(r["version"]) } || UI.user_error!("No iOS simulator runtime installed")
+    sh("xcrun", "simctl", "create", name, sim.fetch("device_type"), runtime["identifier"])
+  end
+  grant_always_location(name)
+  name
+end
+
+# The alert screenshot walks past cameras with the app in the background,
+# which only works with Always location. Granting it here skips the prompt.
+# simctl needs the device booted; a headless boot opens no window, and the
+# screenshot tool shuts it down and boots it again itself.
+def grant_always_location(name)
+  udid = JSON.parse(`xcrun simctl list devices available --json`).fetch("devices").values.flatten
+             .find { |d| d["name"] == name }&.fetch("udid") || UI.user_error!("No simulator named #{name}")
+  sh("xcrun", "simctl", "bootstatus", udid, "-b", log: false)
+  sh("xcrun", "simctl", "privacy", udid, "grant", "location-always", BUNDLE_ID)
+end
+
+def collect_shots(config, shots_dir)
+  locale_dir = File.join(shots_dir, config.fetch("locale"))
+  shots = {}
+  config.fetch("artboards").each do |board|
+    next if board["shot"].nil?
+
+    sim = config.fetch("simulators").fetch(board.fetch("device"))
+    path = File.join(locale_dir, "#{sim.fetch('name')}-#{board.fetch('shot')}.png")
+    UI.user_error!("Missing screenshot #{path}. Did the capture finish?") unless File.exist?(path)
+    width, height = png_size(path)
+    unless [width, height] == sim.fetch("pixels")
+      UI.user_error!("#{File.basename(path)} is #{width}x#{height}, expected #{sim.fetch('pixels').join('x')}")
+    end
+    shots[[board.fetch("device"), board.fetch("shot")]] = path
+  end
+  shots
+end
+
+def butterkit_document(butterkit, config)
+  path = File.expand_path(config.fetch("document"))
+  context, = butterkit.call("app_get_context")
+  document = Array(context["documents"]).find { |d| File.expand_path(d["path"].to_s) == path }
+  # Opening a document opens a window, which can take focus; ask instead.
+  UI.user_error!("Open #{path} in ButterKit first. The lane won't open it for you.") unless document
+  artboards, = butterkit.call("design_list_artboards", { documentId: document.fetch("id") })
+  [document.fetch("id"), Array(artboards)]
+end
+
+def check_artboards(config, artboards)
+  by_id = artboards.to_h { |a| [a["id"], a] }
+  config.fetch("artboards").each do |board|
+    artboard = by_id[board.fetch("id")] || UI.user_error!("Artboard #{board['id']} from store_screens.json is not in the document")
+    size = [artboard["widthPx"], artboard["heightPx"]]
+    allowed = REQUIRED_ARTBOARD_SIZES.fetch(board.fetch("device"))
+    next if allowed.include?(size)
+
+    UI.user_error!("Artboard '#{artboard['name']}' is #{size.join('x')}; App Store Connect's required #{board['device']} set needs #{allowed.map { |s| s.join('x') }.join(' or ')}")
+  end
+end
+
+def check_butterkit_credentials(butterkit, required:)
+  credentials, = butterkit.call("asc_check_credentials")
+  return if credentials.is_a?(Hash) && credentials["hasCredentials"]
+
+  message = "ButterKit has no App Store Connect API key. Add one in ButterKit > Settings > Integrations (see docs/releasing.md)."
+  required ? UI.user_error!(message) : UI.important("#{message} Uploading will need it.")
+end
+
+# Stages each capture in ButterKit's sandbox and puts it on its artboard's
+# device. An explicit mapping, not a linked folder: linked folders must sit
+# inside the Agent Import Folder and fill artboards in their own order.
+def place_shots(butterkit, document_id, artboards, config, shots)
+  UI.header("Place screenshots in ButterKit")
+  staging = File.join(BUTTERKIT_STAGING, "screenshots", config.fetch("locale"))
+  FileUtils.rm_rf(staging)
+  FileUtils.mkdir_p(staging)
+  names = artboards.to_h { |a| [a["id"], a["name"]] }
+  config.fetch("artboards").each do |board|
+    next if board["shot"].nil?
+
+    source = shots.fetch([board.fetch("device"), board.fetch("shot")])
+    staged = File.join(staging, "#{board.fetch('device')}-#{board.fetch('shot')}.png")
+    FileUtils.cp(source, staged)
+    detail, = butterkit.call("design_get_artboard", { documentId: document_id, artboardId: board.fetch("id") })
+    device = Array(detail["devices"]).first || UI.user_error!("Artboard '#{names[board['id']]}' has no device")
+    butterkit.call("design_set_device_screenshot", { documentId: document_id, artboardId: board.fetch("id"), modelId: device.fetch("id"), screenshotPath: staged })
+    UI.message("#{names[board['id']]} (#{board['device']}) <- #{board['shot']}")
+  end
+end
+
+def export_previews(butterkit, document_id, config)
+  dir = File.join(OUT_DIR, "butterkit-preview")
+  FileUtils.rm_rf(dir)
+  FileUtils.mkdir_p(dir)
+  config.fetch("artboards").each_with_index.map do |board, index|
+    _, raw = butterkit.call("design_export_preview", { documentId: document_id, artboardId: board.fetch("id") })
+    bytes = ButterKit.image_bytes(raw) || UI.user_error!("ButterKit returned no preview for #{board['id']}")
+    path = File.join(dir, format("%02d-%s-%s.png", index + 1, board.fetch("device"), board["shot"] || "unchanged"))
+    File.binwrite(path, bytes)
+    path
+  end
+end
+
+# Reads the version back through the lane's own API key: the sets App Store
+# Connect requires must now hold screenshots.
+def check_required_screenshot_sets(version, locale)
+  key = asc_key
+  app_store_connect_api_key(key_id: key[:key_id], issuer_id: key[:issuer_id], key_filepath: key[:path], duration: 1200)
+  app = Spaceship::ConnectAPI::App.find(BUNDLE_ID) || UI.user_error!("No App Store Connect app for #{BUNDLE_ID}")
+  edit = app.get_edit_app_store_version(platform: Spaceship::ConnectAPI::Platform::IOS)
+  UI.user_error!("No editable App Store version #{version} to check") unless edit && edit.version_string == version
+  localization = edit.get_app_store_version_localizations.find { |l| l.locale == locale } ||
+                 UI.user_error!("App Store version #{version} has no #{locale} localization")
+  counts = localization.get_app_screenshot_sets.to_h { |set| [set.screenshot_display_type, Array(set.app_screenshots).size] }
+  counts.each { |type, count| UI.message("#{locale} #{type}: #{count} screenshots") }
+  REQUIRED_SCREENSHOT_SETS.each do |type, label|
+    UI.user_error!("App Store Connect has no #{label} screenshots (#{type}) for #{locale} after the upload") if counts.fetch(type, 0).zero?
+  end
+end
+
+def editable_app_store_version(butterkit, version)
+  apps, = butterkit.call("asc_list_apps")
+  list = apps.is_a?(Hash) ? (apps["apps"] || apps["data"] || []) : Array(apps)
+  app = list.find { |a| a["bundleId"] == BUNDLE_ID || a.dig("attributes", "bundleId") == BUNDLE_ID } ||
+        UI.user_error!("ButterKit's App Store Connect key can't see #{BUNDLE_ID}")
+  versions, = butterkit.call("asc_list_versions", { appId: app["id"], platform: "IOS" })
+  list = versions.is_a?(Hash) ? (versions["versions"] || versions["data"] || []) : Array(versions)
+  editable = list.select { |v| v["editable"] || v["isEditable"] }
+  match = editable.find { |v| (v["versionString"] || v.dig("attributes", "versionString")) == version }
+  return match["id"] if match
+
+  found = editable.map { |v| v["versionString"] || v.dig("attributes", "versionString") }
+  UI.user_error!("No editable App Store version #{version} (MARKETING_VERSION). Editable: #{found.inspect}. Rename the App Store version in App Store Connect to match.")
+end
+
+# ------------------------------------------------------------- helpers -----
+
+def flag(value)
+  value == true || value.to_s == "true"
+end
+
+def ci?
+  ENV["CI"].to_s == "true"
+end
+
+def stamp
+  Time.now.utc.strftime("%Y%m%d-%H%M%S")
+end
+
+def logs_dir
+  File.join(OUT_DIR, "logs").tap { |dir| FileUtils.mkdir_p(dir) }
+end
+
+def xcode_path
+  FileUtils.mkdir_p(TOOL_SHIMS)
+  shim = File.join(TOOL_SHIMS, "rsync")
+  File.symlink("/usr/bin/rsync", shim) unless File.symlink?(shim)
+  "#{TOOL_SHIMS}:#{ENV['PATH']}"
+end
+
+def with_system_path
+  original = ENV["PATH"]
+  ENV["PATH"] = xcode_path
+  yield
+ensure
+  ENV["PATH"] = original
+end
+
+# Runs xcodebuild with its output in a log file and fails with the lines that
+# matter. Retries once, and only when the simulator failed to launch.
+def xcodebuild(args, name, env: {}, retry_simulator_launch: false)
+  attempts = retry_simulator_launch ? 2 : 1
+  attempts.times do |attempt|
+    log = File.join(logs_dir, "#{name}-#{stamp}.log")
+    UI.message("xcodebuild #{args.shelljoin}")
+    UI.message("log: #{log}")
+    ok = system({ "PATH" => xcode_path }.merge(env), "xcodebuild", *args,
+                chdir: IOS_DIR, out: log, err: %i[child out])
+    return log if ok
+
+    lines = File.readlines(log, chomp: true)
+    launch_failure = lines.any? { |l| l =~ /Failed to (install or )?launch the test runner|Simulator device failed to (launch|boot)|preflight checks|device is busy|Busy \(/i }
+    if launch_failure && attempt + 1 < attempts
+      UI.important("The simulator failed to launch; retrying once.")
+      next
+    end
+    failing = lines.drop_while { |l| !l.start_with?("Failing tests:") }.take(60)
+    errors = lines.grep(/error:|\*\* .+ FAILED \*\*/).uniq.first(40)
+    (errors + failing).each { |l| UI.error(l) }
+    UI.user_error!("xcodebuild #{name} failed. Full log: #{log}")
+  end
+end
+
+def assert_no_sentinel(binary)
+  found = system("/usr/bin/grep", "-q", "-a", DIAGNOSTICS_SENTINEL, binary)
+  UI.user_error!("Diagnostics are compiled into #{binary}. They are #if DEBUG for a reason; do not ship this.") if found
+  UI.success("No diagnostics in #{File.basename(binary)}")
+end
+
+def project_settings
+  spec = YAML.safe_load_file(File.join(IOS_DIR, "project.yml"))
+  app = spec.dig("targets", "YoureFlocked", "settings", "base")
+  widget = spec.dig("targets", "YoureFlockedWidgets", "settings", "base")
+  %w[MARKETING_VERSION CURRENT_PROJECT_VERSION].each do |key|
+    UI.user_error!("project.yml: the app and widget #{key} differ") unless app[key].to_s == widget[key].to_s
+  end
+  app
+end
+
+def marketing_version
+  version = project_settings.fetch("MARKETING_VERSION").to_s
+  UI.user_error!("MARKETING_VERSION '#{version}' should look like 1.0.0") unless version.match?(/\A\d+\.\d+\.\d+\z/)
+  version
+end
+
+def check_tag_matches(version)
+  return unless ENV["GITHUB_REF_TYPE"] == "tag"
+
+  tag = ENV.fetch("GITHUB_REF_NAME")
+  UI.user_error!("Tag #{tag} doesn't match MARKETING_VERSION #{version} in ios/project.yml") unless tag == "v#{version}"
+end
+
+def whats_new(allow_empty: false)
+  UI.user_error!("Write the tester notes in #{WHATS_NEW}") unless File.exist?(WHATS_NEW)
+  text = File.read(WHATS_NEW).lines.reject { |l| l.start_with?("#") }.join.strip
+  if text.empty?
+    UI.user_error!("#{WHATS_NEW} is empty. Write what testers should try in this build.") unless allow_empty
+    UI.important("#{WHATS_NEW} is empty; a real upload would stop here.")
+  end
+  UI.user_error!("#{WHATS_NEW} is #{text.bytesize} bytes; App Store Connect allows #{WHATS_NEW_LIMIT}") if text.bytesize > WHATS_NEW_LIMIT
+  text
+end
+
+# CI passes ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH. Locally the same
+# variables win when set; otherwise the key is the one AuthKey_*.p8 in
+# ~/development/keys and the issuer comes from ~/development/.env.
+def asc_key
+  key_id = ENV["ASC_KEY_ID"].to_s
+  issuer = ENV["ASC_ISSUER_ID"].to_s
+  path = ENV["ASC_KEY_PATH"].to_s
+  unless ci?
+    if path.empty?
+      dir = File.expand_path(ENV.fetch("ASC_KEY_DIR", "~/development/keys"))
+      found = Dir[File.join(dir, key_id.empty? ? "AuthKey_*.p8" : "AuthKey_#{key_id}*.p8")]
+      UI.user_error!("Expected one AuthKey_*.p8 in #{dir}, found #{found.size}. Set ASC_KEY_ID or ASC_KEY_PATH.") unless found.size == 1
+      path = found.first
+    end
+    key_id = File.basename(path)[/AuthKey_([A-Z0-9]{10})/, 1].to_s if key_id.empty?
+    if issuer.empty?
+      env_file = File.expand_path(ENV.fetch("ASC_ENV_FILE", "~/development/.env"))
+      line = File.exist?(env_file) && File.readlines(env_file, chomp: true).map { |l| l.sub(/\Aexport\s+/, "") }.find { |l| l.start_with?("APPSTORE_CONNECT_ISSUER_ID=") }
+      issuer = line ? line.split("=", 2).last.strip.delete("'\"") : ""
+    end
+  end
+  missing = { "ASC_KEY_ID" => key_id, "ASC_ISSUER_ID" => issuer, "ASC_KEY_PATH" => path }.select { |_, v| v.to_s.empty? }.keys
+  UI.user_error!("App Store Connect key not configured: #{missing.join(', ')}") unless missing.empty?
+  UI.user_error!("No key file at ASC_KEY_PATH") unless File.exist?(path)
+  { key_id: key_id, issuer_id: issuer, path: path }
+end
+
+def team_id
+  config = File.join(IOS_DIR, "Local.xcconfig")
+  UI.user_error!("ios/Local.xcconfig is missing. Copy Example.xcconfig and set DEVELOPMENT_TEAM.") unless File.exist?(config)
+  team = File.readlines(config, chomp: true).map { |l| l[/\A\s*DEVELOPMENT_TEAM\s*=\s*([A-Z0-9]{10})\s*\z/, 1] }.compact.first
+  UI.user_error!("ios/Local.xcconfig has no DEVELOPMENT_TEAM") unless team
+  team
+end
+
+def png_size(path)
+  header = File.binread(path, 24)
+  UI.user_error!("#{path} is not a PNG") unless header.start_with?("\x89PNG".b)
+  header[16, 8].unpack("NN")
+end
+
+def write_step_summary(lines)
+  file = ENV["GITHUB_STEP_SUMMARY"]
+  return if file.to_s.empty?
+
+  File.open(file, "a") { |f| f.puts("### TestFlight", "", *lines.map { |l| "- #{l}" }) }
+end

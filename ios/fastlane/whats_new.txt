@@ -1,0 +1,3 @@
+# What to Test for the next TestFlight build. Lines starting with # are
+# ignored. Replace everything below them before you tag a release; the beta
+# lane refuses to upload an empty file. Plain text, up to 4,000 bytes.

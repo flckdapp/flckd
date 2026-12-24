@@ -1,0 +1,31 @@
+{
+  "comment": "Which captured screen goes on which ButterKit artboard. Shots are the names AppStoreScreenshotTests passes to snapshot(); null keeps the artboard's current screen. Artboard IDs come from design_list_artboards.",
+  "document": "~/development/flckd-design/flckd.butterkit",
+  "locale": "en-US",
+  "simulators": {
+    "iphone": {
+      "name": "FLCKD Store iPhone",
+      "device_type": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max",
+      "pixels": [1320, 2868]
+    },
+    "ipad": {
+      "name": "FLCKD Store iPad",
+      "device_type": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB",
+      "pixels": [2064, 2752]
+    }
+  },
+  "artboards": [
+    { "id": "0B95842D-6E0C-40BE-9E3D-E48498A34955", "device": "iphone", "shot": "01-map" },
+    { "id": "F19820AC-7656-4E8A-B52E-C86DEB010EB9", "device": "iphone", "shot": "02-route" },
+    { "id": "A4D7920B-0EF6-4F4E-9186-BEFA39DE7F1D", "device": "iphone", "shot": "03-alerts" },
+    { "id": "589C0AF0-7A70-415B-A11D-83A3383C6FA4", "device": "iphone", "shot": "04-settings" },
+    { "id": "304B7895-3C43-425F-A3DE-169A78989417", "device": "iphone", "shot": "05-regions" },
+    { "id": "F9D2A690-C7D2-4CE9-A9FF-89CE3A5C95B3", "device": "iphone", "shot": null },
+    { "id": "049B1352-05C7-4DA5-B96B-342AF8B70DA8", "device": "ipad", "shot": "01-map" },
+    { "id": "4CF7AF11-670E-4CF3-BFE3-0A76D715F129", "device": "ipad", "shot": "02-route" },
+    { "id": "3849C98F-7FA9-44B1-9E7F-53367B99C987", "device": "ipad", "shot": "03-alerts" },
+    { "id": "E2DC1B93-9E46-4585-A9F4-AA18446C66CC", "device": "ipad", "shot": "04-settings" },
+    { "id": "0A115DA1-960D-45D8-A1B2-F3DF288AAA5E", "device": "ipad", "shot": "05-regions" },
+    { "id": "E976DCEC-2C25-428C-A5BC-CACB1EA67CED", "device": "ipad", "shot": "06-navigation" }
+  ]
+}

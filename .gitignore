@@ -77,6 +77,16 @@ ios/_dd/
 ios/_phonon/
 ios/_dd_phonon/
 
+# ---- Release automation (fastlane) ----
+# Archives, IPAs, logs, DerivedData and screenshots from the lanes.
+ios/_release/
+# Bundler installs the pinned fastlane here.
+ios/vendor/
+ios/.bundle/
+ios/fastlane/report.xml
+ios/fastlane/README.md
+ios/fastlane/test_output/
+
 # ---- TestFlight feedback (tester comments and screenshots stay local) ----
 feedback/
 
