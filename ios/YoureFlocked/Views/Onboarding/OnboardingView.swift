@@ -10,7 +10,6 @@ import UIKit
 struct OnboardingView: View {
     let onFinish: () -> Void
 
-    @Environment(LocationManager.self) private var locationManager
     @State private var model: OnboardingModel
 
     init(locationManager: LocationManager, notificationManager: NotificationManager, onFinish: @escaping () -> Void) {
@@ -25,12 +24,7 @@ struct OnboardingView: View {
                 .navigationDestination(for: OnboardingModel.Page.self) { page in
                     switch page {
                     case .location:
-                        OnboardingLocationPage(
-                            stage: model.locationStage,
-                            opensPrompt: model.locationPageOpensPrompt,
-                            notificationsNext: model.locationStage.asksNotificationsNext(
-                                alreadyAsked: model.notificationsRequested)
-                        ) { model.continueFromLocation() }
+                        OnboardingLocationPage(model: model)
                     case .region:
                         OnboardingRegionPage { model.show(.safety) }
                     case .safety:
@@ -40,9 +34,6 @@ struct OnboardingView: View {
         }
         .tint(OnboardingPalette.accent)
         .background(OnboardingPalette.slate.ignoresSafeArea())
-        .onChange(of: locationManager.authorizationStatus) { _, _ in
-            model.authorizationChanged()
-        }
     }
 }
 
@@ -133,14 +124,23 @@ private struct OnboardingWelcomePage: View {
 // MARK: - 2. Location
 
 private struct OnboardingLocationPage: View {
-    let stage: OnboardingLocationStage
-    /// Continue opens a system prompt: location, Always or notifications.
-    let opensPrompt: Bool
-    /// Continue opens the notification prompt.
-    let notificationsNext: Bool
-    let onContinue: () -> Void
+    /// Read here, in this page's own body, so the page follows the
+    /// permission as iOS reports it.
+    let model: OnboardingModel
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var stage: OnboardingLocationStage { model.locationStage }
+    /// Continue opens a system prompt: location, Always or notifications.
+    private var opensPrompt: Bool { model.locationPageOpensPrompt }
+    /// Continue opens the notification prompt.
+    private var notificationsNext: Bool {
+        model.locationStage.asksNotificationsNext(alreadyAsked: model.notificationsRequested)
+    }
+
+    private func onContinue() {
+        Task { await model.continueFromLocation() }
+    }
 
     var body: some View {
         OnboardingPage(step: 2, hidesBack: opensPrompt) {

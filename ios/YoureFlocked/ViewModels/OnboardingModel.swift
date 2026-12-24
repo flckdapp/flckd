@@ -24,29 +24,46 @@ final class OnboardingModel {
         case location, region, safety
     }
 
+    /// What the location page reads from the system and asks of it, so the
+    /// tap rules can be tested with none of it real.
+    struct Permissions {
+        var authorization: @MainActor () -> CLAuthorizationStatus
+        var requestWhenInUse: @MainActor () -> Void
+        var requestAlways: @MainActor () -> Void
+        /// Returns when the notification prompt is answered, or at once if
+        /// it was answered before.
+        var requestNotifications: @MainActor () async -> Void
+        /// The moment given to the Always prompt to cover the page before
+        /// the page changes under it.
+        var promptCoversPage: @MainActor () async -> Void
+    }
+
     var path: [Page] = []
 
-    private(set) var whileUsingRequested = false
     private(set) var alwaysRequested = false
     private(set) var notificationsRequested = false
 
-    /// When the first prompt was asked for and has not been seen answered.
-    private var whileUsingAskedAt: ContinuousClock.Instant?
     /// The Always request has been made and the page has yet to show it.
     private var alwaysAsking = false
 
-    private let locationManager: LocationManager
-    private let notificationManager: NotificationManager
+    private let permissions: Permissions
 
-    init(locationManager: LocationManager, notificationManager: NotificationManager) {
-        self.locationManager = locationManager
-        self.notificationManager = notificationManager
+    init(permissions: Permissions) {
+        self.permissions = permissions
+    }
+
+    convenience init(locationManager: LocationManager, notificationManager: NotificationManager) {
+        self.init(permissions: Permissions(
+            authorization: { locationManager.authorizationStatus },
+            requestWhenInUse: { locationManager.requestWhenInUse() },
+            requestAlways: { locationManager.requestAlwaysUpgrade() },
+            requestNotifications: { _ = await notificationManager.requestAuthorization() },
+            promptCoversPage: { try? await Task.sleep(for: .milliseconds(600)) }
+        ))
     }
 
     var locationStage: OnboardingLocationStage {
-        .stage(authorization: locationManager.authorizationStatus,
-               whileUsingRequested: whileUsingRequested,
-               alwaysRequested: alwaysRequested)
+        .stage(authorization: permissions.authorization(), alwaysRequested: alwaysRequested)
     }
 
     /// Whether the location page's Continue opens a system prompt, which
@@ -64,44 +81,28 @@ final class OnboardingModel {
     // MARK: - Location
 
     /// The location page's one button.
-    func continueFromLocation() {
+    func continueFromLocation() async {
         switch locationStage {
         case .askWhileUsing:
-            if let askedAt = whileUsingAskedAt {
-                // A second tap. Straight after the first, it is a double
-                // tap and the prompt is still on its way. Later, the prompt
-                // has gone with nothing granted or refused: with Location
-                // Services off iOS shows an alert of its own instead.
-                guard ContinuousClock.now - askedAt > .seconds(1) else { return }
-                whileUsingAskedAt = nil
-                whileUsingRequested = true
-                return
-            }
-            whileUsingAskedAt = .now
-            locationManager.requestWhenInUse()
+            // Asked for on every tap while iOS reports "not asked". A tap
+            // means no prompt is covering the button, so either this is the
+            // first, or the last prompt went unanswered (the app was left
+            // with it up) and has to be shown again. A second request while
+            // a prompt is on its way is not a second prompt.
+            permissions.requestWhenInUse()
         case .askAlways:
             guard !alwaysAsking else { return }
             alwaysAsking = true
-            locationManager.requestAlwaysUpgrade()
-            Task {
-                // The page goes on to say what is set, whatever is answered
-                // and whether or not iOS shows the prompt (it doesn't after
-                // Allow Once). Not before the prompt has had time to cover
-                // the page.
-                try? await Task.sleep(for: .milliseconds(600))
-                alwaysRequested = true
-                alwaysAsking = false
-            }
+            permissions.requestAlways()
+            // The page goes on to say what is set, whatever is answered and
+            // whether or not iOS shows the prompt (it doesn't after Allow
+            // Once), but not before the prompt has had time to cover it.
+            await permissions.promptCoversPage()
+            alwaysRequested = true
+            alwaysAsking = false
         case .always, .whileUsing, .off:
-            leaveLocation()
+            await leaveLocation()
         }
-    }
-
-    /// The location permission changed, so the first prompt is answered.
-    func authorizationChanged() {
-        guard whileUsingAskedAt != nil, locationManager.authorizationStatus != .notDetermined else { return }
-        whileUsingAskedAt = nil
-        whileUsingRequested = true
     }
 
     /// Alerts reach a locked phone as notifications, so with location
@@ -110,15 +111,13 @@ final class OnboardingModel {
     /// A tap while it is outstanding means no prompt is covering the
     /// button, so it moves on rather than wait for an answer that isn't
     /// coming; the map asks again when it opens.
-    private func leaveLocation() {
+    private func leaveLocation() async {
         guard locationStage.asksNotificationsNext(alreadyAsked: notificationsRequested) else {
             show(.region)
             return
         }
         notificationsRequested = true
-        Task {
-            _ = await notificationManager.requestAuthorization()
-            show(.region)
-        }
+        await permissions.requestNotifications()
+        show(.region)
     }
 }
