@@ -326,23 +326,27 @@ def verify_ipa(ipa, version, number, distribution: true)
   UI.success("#{version} (#{number}): versions, #{kind} signing, CarPlay entitlement and sentinel check out")
 end
 
-# App Store Connect needs a build number it hasn't seen for this app. Builds 1
-# to 6 went out under 0.1.0, and a number can't be reused within a version, so
-# take the highest number the app has ever used, in any version and any state
-# (including failed and pending uploads), and add one. project.yml's value is
-# a floor in case the API returns nothing.
+# App Store Connect needs a build number it hasn't seen for this app, and a
+# number can't be reused within a version, so take the highest number the app
+# has ever used, in any version and any state (including failed and pending
+# uploads), and add one. project.yml's value is a floor in case the API
+# returns nothing.
 def next_build_number(app)
   numbers = Spaceship::ConnectAPI::Build.all(app_id: app.id, sort: "-uploadedDate", limit: 200).map(&:version)
-  numbers += Spaceship::ConnectAPI.get_build_uploads(app_id: app.id, limit: 200).map(&:cf_build_version)
+  numbers += all_build_uploads(app).map(&:cf_build_version)
   numbers << project_settings.fetch("CURRENT_PROJECT_VERSION").to_s
   integers = numbers.compact.map(&:to_s).select { |n| n.match?(/\A\d+\z/) }.map(&:to_i)
   UI.user_error!("Build numbers on App Store Connect aren't plain integers: #{numbers.uniq.inspect}") if integers.empty?
   (integers.max + 1).tap { |n| UI.message("Highest build number in use is #{integers.max}; this build is #{n}") }
 end
 
-# Read-only: the IDs of every build upload record the app has.
+# Read-only: every build upload record the app has, across all pages.
+def all_build_uploads(app)
+  Spaceship::ConnectAPI.get_build_uploads(app_id: app.id, limit: 200).all_pages.flat_map(&:to_models)
+end
+
 def build_upload_ids(app)
-  Spaceship::ConnectAPI.get_build_uploads(app_id: app.id, limit: 200).map(&:id)
+  all_build_uploads(app).map(&:id)
 end
 
 # Every TestFlight group, looked up now so a new group gets builds without a
