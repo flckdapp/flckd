@@ -456,7 +456,19 @@ def ensure_store_simulator(sim)
     runtime = runtimes.max_by { |r| Gem::Version.new(r["version"]) } || UI.user_error!("No iOS simulator runtime installed")
     sh("xcrun", "simctl", "create", name, sim.fetch("device_type"), runtime["identifier"])
   end
+  grant_always_location(name)
   name
+end
+
+# The alert screenshot walks past cameras with the app in the background,
+# which only works with Always location. Granting it here skips the prompt.
+# simctl needs the device booted; a headless boot opens no window, and the
+# screenshot tool shuts it down and boots it again itself.
+def grant_always_location(name)
+  udid = JSON.parse(`xcrun simctl list devices available --json`).fetch("devices").values.flatten
+             .find { |d| d["name"] == name }&.fetch("udid") || UI.user_error!("No simulator named #{name}")
+  sh("xcrun", "simctl", "bootstatus", udid, "-b", log: false)
+  sh("xcrun", "simctl", "privacy", udid, "grant", "location-always", BUNDLE_ID)
 end
 
 def collect_shots(config, shots_dir)

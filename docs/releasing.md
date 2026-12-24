@@ -179,7 +179,11 @@ bundle exec fastlane store skip_capture:true upload:true
 - `store` uses two simulators of its own, "FLCKD Store iPhone" (iPhone 17
   Pro Max) and "FLCKD Store iPad" (iPad Pro 13-inch), created on first use.
   The first run downloads the region pack that covers your start point into
-  each, which can be several hundred megabytes.
+  each, which can be several hundred megabytes. The lane boots each one
+  headless and grants the app Always location, because the alert scene walks
+  past cameras with the app in the background and locks the phone so the
+  notifications stay on the lock screen. `ScreenshotPlaces.json` lists the
+  public points that walk goes through.
 - A plain `store` run stops after the previews in `ios/_release/butterkit-preview/`.
   The document then has the new screens but isn't saved. `upload:true`
   saves it and uploads.
