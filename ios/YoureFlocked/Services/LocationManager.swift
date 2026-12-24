@@ -146,8 +146,10 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
 
     /// Asks for When In Use if never asked, then for Always. Does nothing
     /// until the phone's tabs have allowed prompts. After the first-run
-    /// screen this only has something to ask when iOS reports "not asked"
-    /// again: Allow Once on an earlier launch, or reset permissions.
+    /// screen the first request only has something to ask when iOS reports
+    /// "not asked" again: Allow Once on an earlier launch, or reset
+    /// permissions. The Always request is made on every launch while
+    /// access is While Using; iOS ignores it once that prompt has been shown.
     func requestAuthorizationIfNeeded() {
         authorizationStatus = manager.authorizationStatus
         guard promptsAllowed else { return }

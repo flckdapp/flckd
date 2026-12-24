@@ -134,6 +134,7 @@ ios/
       Onboarding.swift              pure first-run rules: whether to show it, and the location page's stage
       ProximityAlertEngine.swift    proximity warnings: hysteresis, cooldown, trip tally
       NotificationManager.swift     local notifications
+      NotificationPromptPolicy.swift  when the map asks for notifications with no tap
       ValhallaRoutingService.swift  request building, avoidance, scoring
       LocalValhallaEngine.swift     the embedded Valhalla engine
       TilePackService.swift         manifest, pack and speed-camera file download, RegionStore
@@ -375,10 +376,20 @@ it wants location and "Always", the routing region download, and a safety
 and data-accuracy notice.
 
 The tabs are not built under it. They are what ask for permissions at
-launch and load the map, so nothing prompts before a tap on the location
-page's Continue, and Apple's map isn't loaded until the screen is finished.
-Camera data is fetched as it always was, from the first fix, which now
-means only once location has been allowed.
+launch and load the phone's map, so nothing prompts before a tap on the
+location page's Continue, and the phone's map isn't loaded until the screen
+is finished. The services under the tabs are running all the same
+(`AppServices`), so three things can still be fetched while the screen is
+up:
+
+- camera data for the area around the phone, from the first fix, which
+  comes as soon as location is allowed on the location page, not when the
+  screen is finished (`ProximityMonitor`);
+- the tile server's catalog, when the region page opens `OfflineRoutingView`,
+  and, if a region is downloaded there, the pack and the national
+  speed-camera file with it, whatever was answered about location;
+- whatever a connected CarPlay screen asks for. Its scene is separate: it
+  shows its own map and loads cameras for the area on it.
 
 The location page follows Apple's rule for a screen shown before a
 permission alert: one button, "Continue", which opens the system prompt,
@@ -392,6 +403,16 @@ phone; not at all if location was refused. `OnboardingLocationStage` works
 the page out from the permission iOS reports, so it is also right after a
 trip to Settings.
 
+While iOS reports the permission as not asked, the page is the first
+question and every tap on Continue asks again, so leaving the app with the
+prompt up and coming back never reads as a refusal. (The iOS 27 simulator
+keeps the prompt on screen across that; the rule is for when it doesn't.)
+"Location
+is off" comes only from denied or restricted. Denied is also what iOS
+reports with Location Services switched off for the whole device, on an
+install that has never asked: the page then says off and asks nothing, and
+goes back to the question if Location Services is switched on again.
+
 No prompt is opened on the strength of the one before having been
 answered, because the app can't tell. Core Location reports an answer only
 if it changes the permission, and "Keep Only While Using" changes nothing.
@@ -403,25 +424,41 @@ chained the prompts on those signals and a timer, and anyone who read the
 Always prompt for more than a second and a half was left on a page whose
 button did nothing. The one thing taken as a sign now is a tap on Continue
 itself: a prompt covers the button, so a tap means no prompt is on screen.
+`OnboardingModel` takes the system as a set of closures, so these rules are
+tested with no Core Location and no clock.
 
 `OnboardingGate` decides at launch whether to show the screen, from a
 stored `OnboardingProgress` and the permission. Someone who granted location
 on a build without the screen has seen the system prompts already and goes
 straight to the map, recorded as finished. Denied and restricted are not
-proof of an earlier install (iOS reports them on a fresh one with Location
-Services off), so those people see the screen once. Progress is `started`
-from first launch until the last button: answering the first prompt ends
-"not asked", and without that record quitting halfway would look like an
-earlier install and skip the region and safety pages.
+proof of an earlier install (iOS reports denied on a fresh one with
+Location Services off, and restricted under a restriction), so those
+people see the screen once. Progress is `started` from first launch until
+the last button: answering the first prompt ends "not asked", and without
+that record quitting halfway would look like an earlier install and skip
+the region and safety pages.
 
 After the screen, the tabs ask at launch as before
-(`requestAuthorizationIfNeeded`), which only has something to ask when iOS
-reports "not asked" again: Allow Once on an earlier launch, or reset
-permissions.
+(`requestAuthorizationIfNeeded`). For When In Use that only has something
+to ask when iOS reports "not asked" again: Allow Once on an earlier launch,
+or reset permissions. With access at While Using it makes the Always
+request on every launch, which iOS ignores once that prompt has been shown.
+
+The map used to ask for notifications as soon as it opened, whatever the
+location answer, so someone who refused location and was spared the
+question on the first-run screen got it a moment later with no tap. It now
+asks only while location is allowed and the app is in front
+(`NotificationPromptPolicy`): when the map opens for someone who granted
+location, as before, and for someone who refused it, on coming back to the
+app after turning location on in Settings. The app being in front matters
+because the permission changes while the app is behind Settings, and asked
+then, the prompt came up over Settings. Settings' Permissions section has
+a button that asks at any time.
 
 The region page opens `OfflineRoutingView`, the same screen Settings and
-the route planner open, and nothing is fetched until it is opened. The
-screen is slate, like the splash it follows, whatever the Theme setting.
+the route planner open, and nothing is fetched from the tile server until
+it is opened. The screen is slate, like the splash it follows, whatever the
+Theme setting.
 
 ### Routing runs on the device
 

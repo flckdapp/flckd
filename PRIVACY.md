@@ -408,13 +408,28 @@ The app asks for background location so it can warn you before you pass a
 camera rather than after. If you grant "While Using" instead, the map and
 route planner still work, but background alerts won't.
 
-The first time you open the app, a first-run screen explains this before
-iOS asks anything. iOS asks only when you tap Continue on it, a tap for
-each question: "While Using", then "Always", then notifications. Until you
-allow location there the app has no position and asks for no camera data,
-and the map isn't loaded until the screen is finished. If you choose "Allow
-Once", iOS forgets the answer when the app closes, and the app asks again
-the next time it opens.
+The first time you open the app on the phone, a first-run screen explains
+this before iOS asks anything. iOS asks only when you tap Continue on it, a
+tap for each question: "While Using", then "Always", then notifications.
+If you choose "Allow Once", iOS forgets the answer once you stop using the
+app, and the app asks again the next time it starts.
+
+Until you allow location on that screen the app doesn't know where you are,
+so it fetches no camera data for where you are. Once you allow it, camera
+data for your area is fetched as the table above describes, whether or not
+you have finished the screen. The phone's map isn't loaded until the screen
+is finished.
+
+Two things can be fetched from that screen whatever you answer about
+location. If you tap Choose a Region on it, Offline Routing opens and
+fetches the catalog. And if you download a region there, the national
+speed-camera file comes with it; it is the same file for everyone. Neither
+uses your location, and what the tile server learns from them is in the
+table above.
+
+A CarPlay screen is separate from that screen. Connected before you have
+finished it, the car shows its own map and loads camera data for the area
+on it, as it does at any other time.
 
 Turn-by-turn guidance reads the same stream. While a trip is running, or
 while the app's map is on a CarPlay screen, the app asks for a fix every
@@ -427,7 +442,9 @@ was. Once no trip is running and CarPlay has disconnected, it puts every
 setting back. The fixes stay on the phone either way.
 
 **Notifications.** Used only to deliver proximity alerts, sent locally by
-your phone. There's no push server.
+your phone. There's no push server. There are no alerts without location,
+so the app asks for notifications by itself only while location is
+allowed; Settings has a button that asks at any time.
 
 ---
 
