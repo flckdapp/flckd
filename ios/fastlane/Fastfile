@@ -437,8 +437,7 @@ def check_simulators_idle(config)
                  "Let them finish, or pass allow_simulator_shutdown:true.")
 end
 
-# A simulator only the store lane uses, so the downloaded region pack stays
-# between runs and no other simulator is touched. Never opens Simulator.app.
+# The newest-runtime simulator with this name, for the unit tests.
 def simulator_id(name)
   devices = JSON.parse(`xcrun simctl list devices available --json`).fetch("devices")
   candidates = devices.flat_map do |runtime, list|
@@ -452,6 +451,8 @@ def simulator_id(name)
   best.last
 end
 
+# A simulator only the store lane uses, so the downloaded region pack stays
+# between runs and no other simulator is touched. Never opens Simulator.app.
 def ensure_store_simulator(sim)
   name = sim.fetch("name")
   listing = JSON.parse(`xcrun simctl list devices available --json`)
