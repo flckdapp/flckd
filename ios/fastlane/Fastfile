@@ -67,12 +67,19 @@ end
 
 desc "Build, sign and upload to TestFlight, then send the build to every tester group"
 desc "Options: skip_checks:true (local reruns), dry_run:true (archive and a local development export, no build upload),"
-desc "sign_with_api_key:true|false (default true on CI, false locally: Xcode's signed-in account signs)"
+desc "sign_with_api_key:true|false (default true on CI, false locally: Xcode's signed-in account signs),"
+desc "distribute_build:N (send an already uploaded build N to the tester groups; no build, no upload)"
 lane :beta do |options|
   dry_run = flag(options[:dry_run])
   skip_checks = flag(options[:skip_checks])
+  distribute_number = options[:distribute_build].to_s.strip
+  distribute_number = nil if distribute_number.empty?
   sign_with_api_key = options.key?(:sign_with_api_key) ? flag(options[:sign_with_api_key]) : ci?
   UI.user_error!("skip_checks is for local reruns; CI always runs the checks") if skip_checks && ci?
+  if distribute_number
+    UI.user_error!("distribute_build must be a build number made of digits, got #{distribute_number.inspect}") unless distribute_number.match?(/\A\d{1,9}\z/)
+    UI.user_error!("distribute_build and dry_run don't go together") if dry_run
+  end
 
   # Everything that can be wrong with the inputs fails here, before the
   # checks spend half an hour.
@@ -80,12 +87,17 @@ lane :beta do |options|
   check_tag_matches(version)
   notes = whats_new(allow_empty: dry_run)
   key = asc_key
-  team = team_id
-  ensure_git_status_clean(show_uncommitted_changes: true) unless dry_run
+  team = team_id unless distribute_number
+  ensure_git_status_clean(show_uncommitted_changes: true) unless dry_run || distribute_number
 
   app_store_connect_api_key(key_id: key[:key_id], issuer_id: key[:issuer_id], key_filepath: key[:path], duration: 1200)
   app = Spaceship::ConnectAPI::App.find(BUNDLE_ID) || UI.user_error!("No App Store Connect app for #{BUNDLE_ID}")
   groups = tester_groups(app)
+
+  if distribute_number
+    distribute_uploaded_build(app, distribute_number, notes, groups)
+    next
+  end
 
   if skip_checks
     UI.important("Skipping checks (skip_checks:true). Run them before shipping something they haven't seen.")
@@ -382,8 +394,8 @@ def distribution_summary(version, number, groups)
 end
 
 # Submits the build for Beta App Review and adds it to the external groups.
-# Runs after the internal testers have the build, so a failure here can't
-# keep the build from them.
+# Runs after the internal testers have the build. Both steps are safe to
+# repeat, so a failure here is fixed and rerun with distribute_build:N.
 def distribute_externally(app, version, number, names)
   if names.empty?
     UI.message("No external TestFlight groups; not submitting for Beta App Review.")
@@ -405,8 +417,34 @@ rescue FastlaneCore::Interface::FastlaneError
   raise
 rescue StandardError => e
   UI.user_error!("Internal testers have #{version} (#{number}), but external distribution failed: #{e.message}. " \
-                 "Fix it (Beta App Review needs contact details in TestFlight > Test Information), " \
-                 "then add the build to the external groups in App Store Connect.")
+                 "Fix it (Beta App Review needs contact details in TestFlight > Test Information), then rerun " \
+                 "`bundle exec fastlane beta distribute_build:#{number}`.")
+end
+
+# Sends a build that is already on App Store Connect to the tester groups,
+# for a rerun after the upload worked but distribution didn't. No checks, no
+# archive, no upload.
+def distribute_uploaded_build(app, number, notes, groups)
+  matches = Spaceship::ConnectAPI::Build.all(app_id: app.id, build_number: number, platform: "IOS")
+  UI.user_error!("No build #{number} on App Store Connect. Only an uploaded build can be distributed.") if matches.empty?
+  UI.user_error!("Build #{number} exists in several versions (#{matches.map(&:app_version).uniq.join(', ')})") if matches.map(&:app_version).uniq.size > 1
+  version = matches.first.app_version
+  UI.header("Distribute You're Flocked #{version} (#{number}); no build, no upload")
+  upload_to_testflight(
+    distribute_only: true,
+    app_identifier: BUNDLE_ID,
+    app_version: version,
+    build_number: number,
+    changelog: notes,
+    groups: groups[:internal].empty? ? nil : groups[:internal],
+    distribute_external: false,
+    submit_beta_review: false,
+    uses_non_exempt_encryption: false,
+    wait_processing_timeout_duration: 3600
+  )
+  UI.success("Build #{number} is on TestFlight for internal testers.")
+  distribute_externally(app, version, number, groups[:external])
+  write_step_summary(distribution_summary(version, number, groups))
 end
 
 def development_certificate_ids
