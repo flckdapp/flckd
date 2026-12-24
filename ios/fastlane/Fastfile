@@ -1,3 +1,5 @@
+opt_out_usage
+
 # Release lanes for You're Flocked. docs/releasing.md says what each one does
 # and what it needs. Run from ios/: `bundle exec fastlane <lane>`.
 #
