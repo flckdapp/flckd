@@ -616,6 +616,8 @@ struct SettingsView: View {
                                detail: "AnyCodable, Light-Swift-Untar and the Valhalla model types.", resource: "swift-packages")
                 licenceTextRow("xn-ptts", licence: "MIT OR Apache-2.0",
                                detail: "On-device speech runtime. No server is used.", resource: "xn-ptts")
+                licenceTextRow("Phonon Rust crates", licence: "MIT, Apache-2.0, others",
+                               detail: "The Rust libraries compiled into the speech runtime.", resource: "phonon-crates")
             } footer: {
                 Text("None of these libraries talks to a server in this app.")
             }

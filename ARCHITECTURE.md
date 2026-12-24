@@ -179,7 +179,7 @@ ios/
       Info.plist, entitlements, assets   Info.plist holds the scene manifest (phone and CarPlay)
       VoicePrompts/{male,female}/     generic recorded prompts; one folder reference preserves both voices
       PromptText.json                 every clip's sentence, for live speech
-      Licences/                       full licence texts for the bundled libraries and the Phonon model, including the Rust crates in Ferrostar
+      Licences/                       full licence texts for the bundled libraries and the Phonon model, including the Rust crates in Ferrostar and Phonon
   YoureFlockedWidgets/              widget and Live Activity target
   YoureFlockedUITests/              gitignored; contains real coordinates
 ```
