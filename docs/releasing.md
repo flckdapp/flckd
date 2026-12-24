@@ -19,10 +19,11 @@ previews) goes under `ios/_release/`, which is gitignored.
 1. In App Store Connect, open Users and Access > Integrations > App Store
    Connect API > Team Keys and create a key with the **Admin** role.
    Admin is needed: `xcodebuild` signs the export with Apple's
-   cloud-managed distribution certificate, and App Store Connect only lets
-   Admin keys use it. A key with a lower role archives fine and then fails
-   the export with "Cloud signing permission error". That is what the key
-   in `~/development/keys` does today.
+   cloud-managed distribution certificate, which needs the Cloud Managed
+   Distribution Certificate permission, and Admin is the key role that has
+   it. A key without it archives fine and then fails the export with
+   "Cloud signing permission error". That is what the key in
+   `~/development/keys` does today.
 2. Download the `.p8` (you only get one chance) and note the key ID and the
    issuer ID at the top of the page.
 3. For local runs, keep the file in `~/development/keys/` and the issuer as
@@ -58,7 +59,8 @@ it, the generated `Local.xcconfig` and its keychain at the end of the job.
 - The 1.0 version holds six 1290 × 2796 screenshots in the large iPhone
   slot. App Store Connect now requires the medium iPhone set (1206 × 2622 or
   1179 × 2556) and, because the app runs on iPad, the 13-inch iPad set
-  (2064 × 2752 or 2048 × 2732). The `store` lane uploads those two. Delete
+  (2064 × 2752 or 2048 × 2732). The `store` lane uploads those two, then
+  reads the version back and fails if either set is still empty. Delete
   the old large set by hand if you don't want it shown on large iPhones.
   Apple's list:
   [Screenshot specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications).
@@ -77,6 +79,9 @@ it, the generated `Local.xcconfig` and its keychain at the end of the job.
   repository.
 
 ### Your Mac
+
+Use Ruby 3.4.1 (`ios/.ruby-version`) through mise, rbenv or similar, so
+`bundle` isn't Homebrew's or the system's Ruby.
 
 ```bash
 brew install xcodegen

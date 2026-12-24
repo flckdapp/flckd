@@ -47,6 +47,12 @@ REQUIRED_ARTBOARD_SIZES = {
   "ipad" => [[2064, 2752], [2048, 2732]]
 }.freeze
 
+# The App Store Connect display types for those two sets.
+REQUIRED_SCREENSHOT_SETS = {
+  "APP_IPHONE_61" => "iPhone with Dynamic Island (medium display)",
+  "APP_IPAD_PRO_3GEN_129" => "iPad 13-inch"
+}.freeze
+
 # ---------------------------------------------------------------- lanes ----
 
 desc "Privacy hook, project generation, Release simulator build with the diagnostics sentinel, then the full unit test suite"
@@ -168,8 +174,13 @@ lane :store do |options|
     check_butterkit_credentials(butterkit, required: true)
     version_id = editable_app_store_version(butterkit, version)
     butterkit.call("document_save", { documentId: document_id })
-    butterkit.call("asc_upload_screenshots", { documentId: document_id, appStoreVersionId: version_id, locale: config.fetch("locale"), platform: "IOS" }, timeout: 1800)
+    # Name the artboards: left to itself ButterKit uploads every artboard it
+    # thinks fits the platform. iPhone and iPad sets both live in the iOS
+    # version, as separate display types.
+    artboard_ids = config.fetch("artboards").map { |board| board.fetch("id") }
+    butterkit.call("asc_upload_screenshots", { documentId: document_id, appStoreVersionId: version_id, locale: config.fetch("locale"), platform: "IOS", artboardIds: artboard_ids }, timeout: 1800)
     butterkit.call("asc_upload_metadata", { documentId: document_id, appStoreVersionId: version_id, locale: config.fetch("locale") }, timeout: 600)
+    check_required_screenshot_sets(version, config.fetch("locale"))
     UI.success("Uploaded screenshots and metadata for #{config.fetch('locale')} to App Store version #{version}.")
   end
 end
@@ -504,6 +515,23 @@ def export_previews(butterkit, document_id, config)
     path = File.join(dir, format("%02d-%s-%s.png", index + 1, board.fetch("device"), board["shot"] || "unchanged"))
     File.binwrite(path, bytes)
     path
+  end
+end
+
+# Reads the version back through the lane's own API key: the sets App Store
+# Connect requires must now hold screenshots.
+def check_required_screenshot_sets(version, locale)
+  key = asc_key
+  app_store_connect_api_key(key_id: key[:key_id], issuer_id: key[:issuer_id], key_filepath: key[:path], duration: 1200)
+  app = Spaceship::ConnectAPI::App.find(BUNDLE_ID) || UI.user_error!("No App Store Connect app for #{BUNDLE_ID}")
+  edit = app.get_edit_app_store_version(platform: Spaceship::ConnectAPI::Platform::IOS)
+  UI.user_error!("No editable App Store version #{version} to check") unless edit && edit.version_string == version
+  localization = edit.get_app_store_version_localizations.find { |l| l.locale == locale } ||
+                 UI.user_error!("App Store version #{version} has no #{locale} localization")
+  counts = localization.get_app_screenshot_sets.to_h { |set| [set.screenshot_display_type, Array(set.app_screenshots).size] }
+  counts.each { |type, count| UI.message("#{locale} #{type}: #{count} screenshots") }
+  REQUIRED_SCREENSHOT_SETS.each do |type, label|
+    UI.user_error!("App Store Connect has no #{label} screenshots (#{type}) for #{locale} after the upload") if counts.fetch(type, 0).zero?
   end
 end
 
