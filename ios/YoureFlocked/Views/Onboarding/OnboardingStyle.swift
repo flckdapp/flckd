@@ -228,11 +228,17 @@ struct OnboardingStepIndicator: View {
 /// A page's frame.
 ///
 /// On a phone, or an iPad window too narrow or short to count as regular:
-/// the content in a column that scrolls if it has to, and the actions fixed
-/// at the bottom. In a regular-size window: content and actions together as
-/// one block in the middle, so the button isn't a screen away from what it
-/// answers; if that block is taller than the window (large text), the
-/// phone's arrangement again.
+/// the content in a column that scrolls if it has to, with the actions
+/// fixed at the bottom and the content ending above them. Fixed actions
+/// don't scroll under a finger and take their height from the reading
+/// area, so when they would take more than `pinnedActionsLimit` of the
+/// height (two buttons at the largest text sizes on a small phone), they go
+/// at the end of the scrolling content instead.
+///
+/// In a regular-size window: content and actions together as one block in
+/// the middle, so the button isn't a screen away from what it answers; if
+/// that block is taller than the window (large text), the phone's
+/// arrangement again.
 struct OnboardingPage<Content: View, Actions: View>: View {
     let step: Int
     var hidesBack = false
@@ -241,6 +247,12 @@ struct OnboardingPage<Content: View, Actions: View>: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    /// The actions' height, measured wherever they are placed. It is the
+    /// same in either place, because the width is.
+    @State private var actionsHeight: CGFloat = 0
+
+    /// The most of the window's height the fixed actions may take.
+    static var pinnedActionsLimit: CGFloat { 0.3 }
 
     private var roomy: Bool { onboardingRoomy(horizontalSizeClass, verticalSizeClass) }
     private var gutter: CGFloat { horizontalSizeClass == .regular ? 48 : 24 }
@@ -271,6 +283,11 @@ struct OnboardingPage<Content: View, Actions: View>: View {
             .frame(maxWidth: columnWidth, alignment: .leading)
     }
 
+    private var actionStack: some View {
+        VStack(spacing: 4) { actions }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { actionsHeight = $0 }
+    }
+
     private var block: some View {
         VStack(alignment: .leading, spacing: 44) {
             column
@@ -283,35 +300,47 @@ struct OnboardingPage<Content: View, Actions: View>: View {
     }
 
     private var scrolling: some View {
-        ScrollView {
-            column
+        GeometryReader { proxy in
+            let pinned = actionsHeight <= proxy.size.height * Self.pinnedActionsLimit
+            ScrollView {
+                VStack(spacing: 32) {
+                    column
+                    if !pinned {
+                        actionStack.frame(maxWidth: columnWidth)
+                    }
+                }
                 .padding(.horizontal, gutter)
                 .padding(.top, 12)
                 .padding(.bottom, 24)
                 .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if pinned { pinnedActions }
+            }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 4) { actions }
-                .frame(maxWidth: columnWidth)
-                .padding(.horizontal, gutter)
-                .padding(.top, 28)
-                .padding(.bottom, 12)
-                .frame(maxWidth: .infinity)
-                // Solid under the buttons, fading in above them, so text
-                // scrolling behind and the contour lines end softly.
-                .background {
-                    LinearGradient(
-                        stops: [
-                            .init(color: OnboardingPalette.slate.opacity(0), location: 0),
-                            .init(color: OnboardingPalette.slate, location: 1),
-                        ],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                    .frame(height: 28)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .background(OnboardingPalette.slate.padding(.top, 28).ignoresSafeArea(edges: .bottom))
-                }
-        }
+    }
+
+    private var pinnedActions: some View {
+        actionStack
+            .frame(maxWidth: columnWidth)
+            .padding(.horizontal, gutter)
+            .padding(.top, 28)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity)
+            // Solid under the buttons, fading in above them, so text
+            // scrolling behind and the contour lines end softly.
+            .background {
+                LinearGradient(
+                    stops: [
+                        .init(color: OnboardingPalette.slate.opacity(0), location: 0),
+                        .init(color: OnboardingPalette.slate, location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .frame(height: 28)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .background(OnboardingPalette.slate.padding(.top, 28).ignoresSafeArea(edges: .bottom))
+            }
     }
 }
