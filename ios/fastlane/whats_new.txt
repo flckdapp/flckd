@@ -1,3 +1,16 @@
 # What to Test for the next TestFlight build. Lines starting with # are
 # ignored. Replace everything below them before you tag a release; the beta
 # lane refuses to upload an empty file. Plain text, up to 4,000 bytes.
+Release candidate for 1.0.0.
+
+New in this build:
+- A first-run screen that explains the app, then asks for location ("While Using", then "Always") and notifications, one tap at a time, and offers a region download.
+- Full open-source licence texts and an OpenStreetMap credit in Settings > About.
+- iPad support.
+
+Please check:
+- A fresh install: walk through the first-run screen, including saying no to location and turning it on later in Settings.
+- Camera alerts with the phone locked, and spoken prompts during turn-by-turn.
+- CarPlay, if you have it.
+
+Report problems at https://flckd.app/support/ (GitHub Discussions). Please leave out where you were.
