@@ -64,7 +64,7 @@ lane :checks do
 end
 
 desc "Build, sign and upload to TestFlight, then send the build to every tester group"
-desc "Options: skip_checks:true (local reruns), dry_run:true (archive and export only, no upload),"
+desc "Options: skip_checks:true (local reruns), dry_run:true (archive and a local development export; nothing is sent to App Store Connect),"
 desc "sign_with_api_key:true|false (default true on CI, false locally: Xcode's signed-in account signs)"
 lane :beta do |options|
   dry_run = flag(options[:dry_run])
@@ -97,12 +97,18 @@ lane :beta do |options|
 
   revoke = sign_with_api_key && ci?
   certificates_before = revoke ? development_certificate_ids : nil
+  uploads_before = dry_run ? build_upload_ids(app) : nil
   begin
-    ipa = archive_and_export(out: out, number: number, team: team, key: (sign_with_api_key ? key : nil))
+    ipa = archive_and_export(out: out, number: number, team: team, key: (sign_with_api_key ? key : nil), dry_run: dry_run)
   ensure
     revoke_certificates_created_since(certificates_before) if revoke
   end
-  verify_ipa(ipa, version, number)
+  verify_ipa(ipa, version, number, distribution: !dry_run)
+  if dry_run
+    created = build_upload_ids(app) - uploads_before
+    UI.user_error!("The dry run created #{created.size} build upload record(s) on App Store Connect. It must not.") unless created.empty?
+    UI.success("App Store Connect build uploads unchanged (#{uploads_before.size} records before and after)")
+  end
 
   summary = [
     "version #{version}, build #{number}",
@@ -114,7 +120,7 @@ lane :beta do |options|
   File.write(File.join(out, "summary.txt"), summary.join("\n") + "\n\nWhat to Test:\n#{notes}\n")
 
   if dry_run
-    UI.success("Dry run finished. Nothing was uploaded.")
+    UI.success("Dry run finished. Nothing was sent to App Store Connect.")
     summary.each { |line| UI.message(line) }
     next
   end
@@ -236,8 +242,12 @@ end
 
 # ---------------------------------------------------------------- beta -----
 
-def archive_and_export(out:, number:, team:, key:)
-  UI.header("Archive and export")
+# A real run exports for App Store Connect. That export method makes Xcode
+# create a build upload record on App Store Connect for the version and
+# number, even with destination "export", so a dry run exports a development
+# build instead: same archive, signed locally, nothing sent.
+def archive_and_export(out:, number:, team:, key:, dry_run: false)
+  UI.header(dry_run ? "Archive and a local development export" : "Archive and export")
   # A build-time override, never a commit: -xcconfig outranks the target
   # settings in project.yml, and gym passes it to the archive step only.
   xcconfig = File.join(out, "build-number.xcconfig")
@@ -261,10 +271,14 @@ def archive_and_export(out:, number:, team:, key:)
       xcargs: xcargs.shelljoin,
       skip_profile_detection: true,
       export_team_id: team,
-      # gym only accepts the older name; xcodebuild reads "app-store" as
-      # app-store-connect.
-      export_method: "app-store",
-      export_options: {
+      # gym only accepts the older names; xcodebuild reads "app-store" as
+      # app-store-connect and "development" as debugging.
+      export_method: dry_run ? "development" : "app-store",
+      export_options: dry_run ? {
+        destination: "export",
+        signingStyle: "automatic",
+        teamID: team
+      } : {
         destination: "export",
         signingStyle: "automatic",
         teamID: team,
@@ -279,8 +293,9 @@ def archive_and_export(out:, number:, team:, key:)
 end
 
 # Opens the IPA and checks what is about to ship: the versions, the CarPlay
-# entitlement, distribution signing, and no diagnostics.
-def verify_ipa(ipa, version, number)
+# entitlement, distribution signing, and no diagnostics. A dry run's
+# development export is checked for everything but distribution signing.
+def verify_ipa(ipa, version, number, distribution: true)
   UI.header("Verify the IPA")
   dir = File.join(File.dirname(ipa), "ipa-check")
   FileUtils.rm_rf(dir)
@@ -294,15 +309,19 @@ def verify_ipa(ipa, version, number)
     build = sh("/usr/libexec/PlistBuddy", "-c", "Print :CFBundleVersion", plist, log: false).strip
     UI.user_error!("#{File.basename(bundle)} is #{short} (#{build}), expected #{version} (#{number})") unless short == version && build == number.to_s
     authority = `/usr/bin/codesign -dvv #{bundle.shellescape} 2>&1`
-    UI.user_error!("#{File.basename(bundle)} is not distribution signed") unless authority.include?("Authority=Apple Distribution")
+    expected = distribution ? "Apple Distribution" : "Apple Development"
+    UI.user_error!("#{File.basename(bundle)} is not signed with #{expected}") unless authority.include?("Authority=#{expected}")
   end
   exempt = sh("/usr/libexec/PlistBuddy", "-c", "Print :ITSAppUsesNonExemptEncryption", File.join(app, "Info.plist"), log: false).strip
   UI.user_error!("ITSAppUsesNonExemptEncryption must be false in the app's Info.plist") unless exempt == "false"
   entitlements = `/usr/bin/codesign -d --entitlements - --xml #{app.shellescape} 2>/dev/null`
   UI.user_error!("The signed app lost com.apple.developer.carplay-maps") unless entitlements.include?("com.apple.developer.carplay-maps")
-  UI.user_error!("The signed app is debuggable (get-task-allow)") if entitlements =~ %r{<key>get-task-allow</key>\s*<true/>}
+  if distribution && entitlements =~ %r{<key>get-task-allow</key>\s*<true/>}
+    UI.user_error!("The signed app is debuggable (get-task-allow)")
+  end
   assert_no_sentinel(File.join(app, "YoureFlocked"))
-  UI.success("#{version} (#{number}): versions, signing, CarPlay entitlement and sentinel check out")
+  kind = distribution ? "distribution" : "development (dry run)"
+  UI.success("#{version} (#{number}): versions, #{kind} signing, CarPlay entitlement and sentinel check out")
 end
 
 # App Store Connect needs a build number it hasn't seen for this app. Builds 1
@@ -317,6 +336,11 @@ def next_build_number(app)
   integers = numbers.compact.map(&:to_s).select { |n| n.match?(/\A\d+\z/) }.map(&:to_i)
   UI.user_error!("Build numbers on App Store Connect aren't plain integers: #{numbers.uniq.inspect}") if integers.empty?
   (integers.max + 1).tap { |n| UI.message("Highest build number in use is #{integers.max}; this build is #{n}") }
+end
+
+# Read-only: the IDs of every build upload record the app has.
+def build_upload_ids(app)
+  Spaceship::ConnectAPI.get_build_uploads(app_id: app.id, limit: 200).map(&:id)
 end
 
 # Every TestFlight group, looked up now so a new group gets builds without a

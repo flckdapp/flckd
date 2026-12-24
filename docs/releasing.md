@@ -133,8 +133,17 @@ counting across versions is the safe rule. `CURRENT_PROJECT_VERSION` in
 `project.yml` is only a floor. The number reaches Xcode as a `-xcconfig`
 override for the archive.
 
-Exporting for App Store Connect reserves the build number on App Store
-Connect even when nothing is uploaded, so a dry run uses up a number.
+Exporting with the App Store Connect method makes Xcode create a build
+upload record for that version and number on App Store Connect, even when
+the export stays on disk. A dry run therefore exports a development build
+instead: the same archive, signed locally, nothing sent. It reads the
+build upload list before and after and fails if anything was added. The
+trade-off is that only a real run exercises distribution signing.
+
+Exports made before this change left records for 0.1.0 builds 7, 8 and 9 in
+the "awaiting upload" state; no binary went with them. App Store Connect's
+API can remove a build upload (`DELETE /v1/buildUploads/{id}`), but Apple
+doesn't say whether that frees the number, so the lane simply counts them.
 
 ### Tester groups
 
@@ -150,7 +159,7 @@ From `ios/`:
 
 ```bash
 bundle exec fastlane checks
-bundle exec fastlane beta dry_run:true      # archive, sign and check the IPA; no upload
+bundle exec fastlane beta dry_run:true      # archive, development export, check the IPA; nothing sent
 bundle exec fastlane beta skip_checks:true  # rerun after checks already passed on this tree
 bundle exec fastlane beta                   # the real thing
 bundle exec fastlane store                  # capture, place on artboards, previews
