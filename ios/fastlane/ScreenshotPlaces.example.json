@@ -1,0 +1,20 @@
+{
+  "comment": "Template for ios/YoureFlockedUITests/ScreenshotPlaces.json, which stays on your Mac (that folder is gitignored). Copy it there and fill it in with public places only: never a home, a private workplace or anyone's route. region: the region pack name as Offline Routing lists it. start: where every scene begins. route: what to type in Where to?, a word the right search result contains, and that place's position. alertWalk.waypoints: [latitude, longitude] pairs the alert scene walks through in order from the start; put them at or next to cameras so notifications arrive.",
+  "region": "REPLACE_ME",
+  "start": {
+    "label": "REPLACE_ME",
+    "latitude": null,
+    "longitude": null
+  },
+  "route": {
+    "search": "REPLACE_ME",
+    "match": "REPLACE_ME",
+    "latitude": null,
+    "longitude": null
+  },
+  "alertWalk": {
+    "metersPerStep": 40,
+    "secondsPerStep": 1,
+    "waypoints": []
+  }
+}
