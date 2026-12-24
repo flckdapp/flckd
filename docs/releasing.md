@@ -6,7 +6,7 @@ lanes run on your Mac and on GitHub Actions.
 | Lane | What it does | Where it runs |
 |---|---|---|
 | `checks` | Location-privacy hook over the whole tree, `xcodegen generate`, a Release simulator build with the diagnostics sentinel, then the full `YoureFlockedTests` suite (60 s per test, silent audio). Stops at the first failure. | Every pull request and push to `main` that touches `ios/`, `scripts/` or the workflow (`.github/workflows/ios-ci.yml`); your Mac |
-| `beta` | Runs `checks`, picks the next build number, archives, signs, checks the IPA, uploads it to TestFlight, sets What to Test, waits for processing and sends the build to every tester group. | A pushed `v*` tag or a manual run (`.github/workflows/ios-release.yml`); your Mac |
+| `beta` | Checks its inputs, runs `checks`, picks the next build number, archives, signs, checks the IPA, uploads it to TestFlight, sets What to Test, waits for processing and sends the build to every tester group. | A pushed `v*` tag on a commit that's on `main`, or a manual run from `main` (`.github/workflows/ios-release.yml`); your Mac |
 | `store` | Captures the App Store screenshots on an iPhone and an iPad simulator, puts them on the ButterKit artboards and exports previews. With `upload:true` it also uploads screenshots and metadata. | Your Mac only |
 
 Everything the lanes write (archives, IPAs, logs, DerivedData, screenshots,
@@ -22,8 +22,7 @@ previews) goes under `ios/_release/`, which is gitignored.
    cloud-managed distribution certificate, which needs the Cloud Managed
    Distribution Certificate permission, and Admin is the key role that has
    it. A key without it archives fine and then fails the export with
-   "Cloud signing permission error". That is what the key in
-   `~/development/keys` does today.
+   "Cloud signing permission error".
 2. Download the `.p8` (you only get one chance) and note the key ID and the
    issuer ID at the top of the page.
 3. For local runs, keep the file in `~/development/keys/` and the issuer as
@@ -37,7 +36,12 @@ previews) goes under `ios/_release/`, which is gitignored.
 2. Add yourself under Required reviewers, so every release waits for your
    approval.
 3. Under Deployment branches and tags, allow `main` and tags matching `v*`.
-4. Add these environment secrets:
+4. Settings > Rules > Rulesets > New tag ruleset: target tags matching `v*`,
+   restrict creations, updates and deletions, and leave only yourself in the
+   bypass list. Anyone who can push a `v*` tag can otherwise start a release
+   (you still approve the deployment, and the workflow refuses commits that
+   aren't on `main`).
+5. Add these environment secrets:
 
    | Secret | Value |
    |---|---|
@@ -52,17 +56,16 @@ it, the generated `Local.xcconfig` and its keychain at the end of the job.
 
 ### App Store Connect app record
 
-- The App Store version must have the same version string as
-  `MARKETING_VERSION` in `ios/project.yml`. The record says `1.0` today and
-  the release is `1.0.0`; rename the version in App Store Connect before
-  running `store upload:true`, which refuses a mismatch.
-- The 1.0 version holds six 1290 × 2796 screenshots in the large iPhone
-  slot. App Store Connect now requires the medium iPhone set (1206 × 2622 or
+- The editable App Store version must have the same version string as
+  `MARKETING_VERSION` in `ios/project.yml` (for example `1.0.0`, not `1.0`).
+  `store upload:true` refuses a mismatch; rename the version in App Store
+  Connect if needed.
+- App Store Connect requires the medium iPhone set (1206 × 2622 or
   1179 × 2556) and, because the app runs on iPad, the 13-inch iPad set
   (2064 × 2752 or 2048 × 2732). The `store` lane uploads those two, then
-  reads the version back and fails if either set is still empty. Delete
-  the old large set by hand if you don't want it shown on large iPhones.
-  Apple's list:
+  reads the version back and fails if either set is still empty. Sets in
+  other slots, such as the large iPhone one, are left alone; delete them by
+  hand if you don't want them shown. Apple's list:
   [Screenshot specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications).
 
 ### ButterKit
@@ -93,14 +96,33 @@ bundle install                     # fastlane 2.242.0, pinned in Gemfile.lock
 `uv` must be on your PATH: the lanes run
 `uv run scripts/voice-model/fetch_phonon.py` when `ios/_phonon` is missing.
 
-For `store`, two files live only on your Mac, in the gitignored
-`ios/YoureFlockedUITests/`: `AppStoreScreenshotTests.swift` with
-fastlane's `SnapshotHelper.swift`, and `ScreenshotPlaces.json`, the start
-point and destination every scene uses and the name of the region pack that
-covers them. Copy `ScreenshotPlaces.example.json`
-and fill it in with public places only. The test fails with a message while
-it still has placeholders. Never commit these numbers; the pre-commit hook
-refuses anything in that folder.
+Turn off fastlane's usage analytics for local runs too. The Fastfile starts
+with `opt_out_usage`, and the workflows set the variable; add it to your
+shell profile so other fastlane commands don't report either:
+
+```bash
+export FASTLANE_OPT_OUT_USAGE=1
+```
+
+#### Files the `store` lane needs that aren't in git
+
+The screenshot test drives the app through real places, so it lives in
+`ios/YoureFlockedUITests/`, which is gitignored on purpose for location
+privacy (see `AGENTS.md`). A fresh checkout doesn't have these three files:
+
+- `SnapshotHelper.swift`: fastlane's helper. Copy the one from the pinned
+  gem, `cp "$(bundle exec gem contents fastlane | grep 'snapshot/lib/assets/SnapshotHelper.swift$')" YoureFlockedUITests/`
+  (from `ios/`), or run `bundle exec fastlane snapshot init` and move the
+  file it writes.
+- `AppStoreScreenshotTests.swift`: the screenshot test itself. It is your
+  own local file; keep a copy somewhere private, since git won't.
+- `ScreenshotPlaces.json`: the places the test uses. Copy the tracked
+  template, `ios/fastlane/ScreenshotPlaces.example.json`, to
+  `ios/YoureFlockedUITests/ScreenshotPlaces.json` and fill it in with public
+  places only. The test stops with a message while it has placeholders.
+
+Never commit these. The pre-commit hook refuses anything in that folder and
+any coordinate-precision number elsewhere.
 
 ## Cutting a release
 
@@ -118,17 +140,35 @@ refuses anything in that folder.
    ```
 
 5. Approve the `release` deployment in the Actions tab. The job fails early
-   if the tag isn't `v` plus `MARKETING_VERSION`.
+   if the tag isn't `v` plus `MARKETING_VERSION`, or if the tagged commit
+   isn't on `main`.
 
-Running the release workflow by hand (Actions > iOS release > Run workflow)
-builds whatever commit you pick, with no tag check.
+You can also run the release workflow by hand (Actions > iOS release > Run
+workflow). The environment accepts only `main` and `v*` tags, and the job
+refuses any commit that isn't on `main`. A manual run from `main` has no tag
+check.
+
+### When a release fails partway
+
+If the build uploaded but distribution failed (for example Beta App Review
+needs contact details in TestFlight > Test Information), don't run the
+release again: that would upload a second build. Fix the cause, then send
+the build that's already there:
+
+- On GitHub: Run workflow from `main` with `distribute_build` set to the
+  build number from the failed run's log.
+- Locally: `bundle exec fastlane beta distribute_build:<number>`.
+
+That skips the checks, the archive and the upload. It sets What to Test from
+`whats_new.txt` again, adds the internal groups, then submits for Beta App
+Review and adds the external groups.
 
 ### Build numbers
 
 The build number is never committed. `beta` asks App Store Connect for every
 build number the app has used, in any version and any state (processed,
 failed, or only reserved), takes the highest, and adds one. A number can't
-be reused within a version, and builds 1 to 6 went out under 0.1.0, so
+be reused within a version, and versions change between releases, so
 counting across versions is the safe rule. `CURRENT_PROJECT_VERSION` in
 `project.yml` is only a floor. The number reaches Xcode as a `-xcconfig`
 override for the archive.
@@ -136,22 +176,30 @@ override for the archive.
 Exporting with the App Store Connect method makes Xcode create a build
 upload record for that version and number on App Store Connect, even when
 the export stays on disk. A dry run therefore exports a development build
-instead: the same archive, signed locally, nothing sent. It reads the
-build upload list before and after and fails if anything was added. The
-trade-off is that only a real run exercises distribution signing.
+instead: the same archive, signed locally, and no build upload record. It
+reads the build upload list before and after and fails if anything was
+added. The archive still runs with `-allowProvisioningUpdates`, so Xcode may
+create or renew development certificates and profiles in your developer
+account. Only a real run exercises distribution signing.
 
-Exports made before this change left records for 0.1.0 builds 7, 8 and 9 in
-the "awaiting upload" state; no binary went with them. App Store Connect's
-API can remove a build upload (`DELETE /v1/buildUploads/{id}`), but Apple
-doesn't say whether that frees the number, so the lane simply counts them.
+App Store Connect's API can remove a build upload record
+(`DELETE /v1/buildUploads/{id}`), but Apple doesn't say whether that frees
+the number, so the lane counts every record.
 
 ### Tester groups
 
 `beta` reads the app's TestFlight groups when it runs, so a new group gets
-builds without a code change. Internal groups with access to all builds get
-every build on their own and are only listed. Every other group is added to
-the build, and if any of them is external the build is submitted for beta
-review.
+builds without a code change. In order:
+
+1. Internal groups with access to all builds get every build on their own
+   and are only listed.
+2. Other internal groups are added to the build as part of the upload.
+3. Only if there is an external group, the build is then submitted for Beta
+   App Review and added to the external groups.
+
+A review submission can fail, for example on missing contact details. It
+runs last, so internal testers already have the build when it does; rerun
+with `distribute_build`.
 
 ## Running the lanes locally
 
@@ -159,14 +207,17 @@ From `ios/`:
 
 ```bash
 bundle exec fastlane checks
-bundle exec fastlane beta dry_run:true      # archive, development export, check the IPA; nothing sent
+bundle exec fastlane beta dry_run:true      # archive, development export, check the IPA; no build upload
 bundle exec fastlane beta skip_checks:true  # rerun after checks already passed on this tree
 bundle exec fastlane beta                   # the real thing
+bundle exec fastlane beta distribute_build:12  # send uploaded build 12 to the groups; no build, no upload
 bundle exec fastlane store                  # capture, place on artboards, previews
 bundle exec fastlane store skip_capture:true upload:true
 ```
 
-- `beta` needs a clean working tree unless it's a dry run.
+- `beta` checks What to Test, the tag and the API key before it runs the
+  checks, and needs a clean working tree unless it's a dry run or a
+  distribute-only run.
 - Locally `beta` signs with the Apple account signed in to Xcode. Pass
   `sign_with_api_key:true` to sign with the API key, as CI does; that needs
   the Admin key.
@@ -191,12 +242,14 @@ bundle exec fastlane store skip_capture:true upload:true
 
 ## What happens on GitHub
 
-`ios-ci.yml` builds unsigned on the `xcode-27` runner with Xcode 27.3,
-restores the Phonon model and Swift packages from the cache, installs a
+`ios-ci.yml` builds unsigned on the GitHub-hosted `xcode-27` runner with
+Xcode 27.3, restores the Phonon model and Swift packages from the cache, installs a
 pinned, checksummed XcodeGen, and runs `fastlane checks`. Logs are uploaded
 when it fails.
 
-`ios-release.yml` does the same setup, then signs with the API key only:
+`ios-release.yml` checks that the commit is on `main`, does the same setup
+(it always reruns `fetch_phonon.py`, which re-checks a cached model against
+its pinned SHA-256), then signs with the API key only:
 Xcode creates a development certificate for the archive (into a throwaway
 keychain) and uses the cloud-managed distribution certificate for the
 export. The lane revokes the development certificate it created, because

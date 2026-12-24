@@ -1,3 +1,5 @@
+opt_out_usage
+
 # Release lanes for You're Flocked. docs/releasing.md says what each one does
 # and what it needs. Run from ios/: `bundle exec fastlane <lane>`.
 #
@@ -64,15 +66,39 @@ lane :checks do
 end
 
 desc "Build, sign and upload to TestFlight, then send the build to every tester group"
-desc "Options: skip_checks:true (local reruns), dry_run:true (archive and a local development export; nothing is sent to App Store Connect),"
-desc "sign_with_api_key:true|false (default true on CI, false locally: Xcode's signed-in account signs)"
+desc "Options: skip_checks:true (local reruns), dry_run:true (archive and a local development export, no build upload),"
+desc "sign_with_api_key:true|false (default true on CI, false locally: Xcode's signed-in account signs),"
+desc "distribute_build:N (send an already uploaded build N to the tester groups; no build, no upload)"
 lane :beta do |options|
   dry_run = flag(options[:dry_run])
   skip_checks = flag(options[:skip_checks])
+  distribute_number = options[:distribute_build].to_s.strip
+  distribute_number = nil if distribute_number.empty?
   sign_with_api_key = options.key?(:sign_with_api_key) ? flag(options[:sign_with_api_key]) : ci?
   UI.user_error!("skip_checks is for local reruns; CI always runs the checks") if skip_checks && ci?
+  if distribute_number
+    UI.user_error!("distribute_build must be a build number made of digits, got #{distribute_number.inspect}") unless distribute_number.match?(/\A\d{1,9}\z/)
+    UI.user_error!("distribute_build and dry_run don't go together") if dry_run
+  end
 
-  ensure_git_status_clean(show_uncommitted_changes: true) unless dry_run
+  # Everything that can be wrong with the inputs fails here, before the
+  # checks spend half an hour.
+  version = marketing_version
+  check_tag_matches(version)
+  notes = whats_new(allow_empty: dry_run)
+  key = asc_key
+  team = team_id unless distribute_number
+  ensure_git_status_clean(show_uncommitted_changes: true) unless dry_run || distribute_number
+
+  app_store_connect_api_key(key_id: key[:key_id], issuer_id: key[:issuer_id], key_filepath: key[:path], duration: 1200)
+  app = Spaceship::ConnectAPI::App.find(BUNDLE_ID) || UI.user_error!("No App Store Connect app for #{BUNDLE_ID}")
+  groups = tester_groups(app)
+
+  if distribute_number
+    distribute_uploaded_build(app, distribute_number, notes, groups)
+    next
+  end
+
   if skip_checks
     UI.important("Skipping checks (skip_checks:true). Run them before shipping something they haven't seen.")
     generate_project
@@ -80,20 +106,11 @@ lane :beta do |options|
     checks
   end
 
-  version = marketing_version
-  check_tag_matches(version)
-  notes = whats_new(allow_empty: dry_run)
-  key = asc_key
-  app_store_connect_api_key(key_id: key[:key_id], issuer_id: key[:issuer_id], key_filepath: key[:path], duration: 1200)
-  app = Spaceship::ConnectAPI::App.find(BUNDLE_ID) || UI.user_error!("No App Store Connect app for #{BUNDLE_ID}")
   number = next_build_number(app)
-  groups = tester_groups(app)
-  team = team_id
-
   out = File.join(OUT_DIR, "build-#{number}")
   FileUtils.rm_rf(out)
   FileUtils.mkdir_p(out)
-  UI.header("You're Flocked #{version} (#{number})#{dry_run ? ' — dry run, nothing is uploaded' : ''}")
+  UI.header("You're Flocked #{version} (#{number})#{dry_run ? ' — dry run, no build upload' : ''}")
 
   revoke = sign_with_api_key && ci?
   certificates_before = revoke ? development_certificate_ids : nil
@@ -110,34 +127,34 @@ lane :beta do |options|
     UI.success("App Store Connect build uploads unchanged (#{uploads_before.size} records before and after)")
   end
 
-  summary = [
-    "version #{version}, build #{number}",
-    "ipa #{ipa}",
-    "internal groups (get every build automatically): #{groups[:automatic].join(', ').then { |s| s.empty? ? 'none' : s }}",
-    "groups to add: #{groups[:add].join(', ').then { |s| s.empty? ? 'none' : s }}",
-    "external testing: #{groups[:external] ? 'yes; the upload submits the build for beta review' : 'no external groups'}"
-  ]
+  summary = distribution_summary(version, number, groups) + ["ipa #{ipa}"]
   File.write(File.join(out, "summary.txt"), summary.join("\n") + "\n\nWhat to Test:\n#{notes}\n")
 
   if dry_run
-    UI.success("Dry run finished. Nothing was sent to App Store Connect.")
+    # The archive's -allowProvisioningUpdates may still create or renew
+    # development certificates and profiles in the developer account.
+    UI.success("Dry run finished. No build upload was created on App Store Connect.")
     summary.each { |line| UI.message(line) }
     next
   end
 
+  # Uploads, waits for processing, sets What to Test and adds the internal
+  # groups. Beta App Review and the external groups come after, separately,
+  # so a review problem can't keep the build from internal testers.
   upload_to_testflight(
     ipa: ipa,
     app_identifier: BUNDLE_ID,
     changelog: notes,
-    groups: groups[:add].empty? ? nil : groups[:add],
-    distribute_external: groups[:external],
-    submit_beta_review: true,
+    groups: groups[:internal].empty? ? nil : groups[:internal],
+    distribute_external: false,
+    submit_beta_review: false,
     uses_non_exempt_encryption: false,
     skip_waiting_for_build_processing: false,
     wait_processing_timeout_duration: 3600
   )
+  UI.success("Build #{number} is on TestFlight for internal testers.")
+  distribute_externally(app, version, number, groups[:external])
   write_step_summary(summary)
-  UI.success("Build #{number} is on TestFlight.")
 end
 
 desc "Local only. Capture iPhone and iPad screenshots, put them on the ButterKit artboards and export previews"
@@ -324,23 +341,27 @@ def verify_ipa(ipa, version, number, distribution: true)
   UI.success("#{version} (#{number}): versions, #{kind} signing, CarPlay entitlement and sentinel check out")
 end
 
-# App Store Connect needs a build number it hasn't seen for this app. Builds 1
-# to 6 went out under 0.1.0, and a number can't be reused within a version, so
-# take the highest number the app has ever used, in any version and any state
-# (including failed and pending uploads), and add one. project.yml's value is
-# a floor in case the API returns nothing.
+# App Store Connect needs a build number it hasn't seen for this app, and a
+# number can't be reused within a version, so take the highest number the app
+# has ever used, in any version and any state (including failed and pending
+# uploads), and add one. project.yml's value is a floor in case the API
+# returns nothing.
 def next_build_number(app)
   numbers = Spaceship::ConnectAPI::Build.all(app_id: app.id, sort: "-uploadedDate", limit: 200).map(&:version)
-  numbers += Spaceship::ConnectAPI.get_build_uploads(app_id: app.id, limit: 200).map(&:cf_build_version)
+  numbers += all_build_uploads(app).map(&:cf_build_version)
   numbers << project_settings.fetch("CURRENT_PROJECT_VERSION").to_s
   integers = numbers.compact.map(&:to_s).select { |n| n.match?(/\A\d+\z/) }.map(&:to_i)
   UI.user_error!("Build numbers on App Store Connect aren't plain integers: #{numbers.uniq.inspect}") if integers.empty?
   (integers.max + 1).tap { |n| UI.message("Highest build number in use is #{integers.max}; this build is #{n}") }
 end
 
-# Read-only: the IDs of every build upload record the app has.
+# Read-only: every build upload record the app has, across all pages.
+def all_build_uploads(app)
+  Spaceship::ConnectAPI.get_build_uploads(app_id: app.id, limit: 200).all_pages.flat_map(&:to_models)
+end
+
 def build_upload_ids(app)
-  Spaceship::ConnectAPI.get_build_uploads(app_id: app.id, limit: 200).map(&:id)
+  all_build_uploads(app).map(&:id)
 end
 
 # Every TestFlight group, looked up now so a new group gets builds without a
@@ -350,13 +371,80 @@ def tester_groups(app)
   groups = app.get_beta_groups
   UI.user_error!("The app has no TestFlight groups") if groups.empty?
   automatic = groups.select { |g| g.is_internal_group && g.has_access_to_all_builds }
-  add = groups - automatic
+  internal = groups.select { |g| g.is_internal_group } - automatic
+  external = groups.reject(&:is_internal_group)
   groups.each do |g|
-    kind = g.is_internal_group ? "internal" : "external"
-    how = automatic.include?(g) ? "gets every build automatically" : "added to this build"
-    UI.message("TestFlight group '#{g.name}' (#{kind}): #{how}")
+    how = if automatic.include?(g) then "internal, gets every build automatically"
+          elsif internal.include?(g) then "internal, added to the build"
+          else "external, added after the build is submitted for beta review"
+          end
+    UI.message("TestFlight group '#{g.name}': #{how}")
   end
-  { automatic: automatic.map(&:name), add: add.map(&:name), external: add.any? { |g| !g.is_internal_group } }
+  { automatic: automatic.map(&:name), internal: internal.map(&:name), external: external.map(&:name) }
+end
+
+def distribution_summary(version, number, groups)
+  list = ->(names) { names.empty? ? "none" : names.join(", ") }
+  [
+    "version #{version}, build #{number}",
+    "internal groups that get every build: #{list.call(groups[:automatic])}",
+    "internal groups added: #{list.call(groups[:internal])}",
+    "external groups (after beta review submission): #{list.call(groups[:external])}"
+  ]
+end
+
+# Submits the build for Beta App Review and adds it to the external groups.
+# Runs after the internal testers have the build. Both steps are safe to
+# repeat, so a failure here is fixed and rerun with distribute_build:N.
+def distribute_externally(app, version, number, names)
+  if names.empty?
+    UI.message("No external TestFlight groups; not submitting for Beta App Review.")
+    return
+  end
+  build = Spaceship::ConnectAPI::Build.all(app_id: app.id, version: version, build_number: number.to_s, platform: "IOS").first ||
+          UI.user_error!("Build #{version} (#{number}) is not on App Store Connect")
+  build = Spaceship::ConnectAPI::Build.get(build_id: build.id) unless build.build_beta_detail
+  if build.ready_for_beta_submission?
+    build.post_beta_app_review_submission
+    UI.success("Submitted #{version} (#{number}) for Beta App Review")
+  else
+    UI.message("#{version} (#{number}) is already submitted for Beta App Review")
+  end
+  external = app.get_beta_groups.select { |g| names.include?(g.name) }
+  build.add_beta_groups(beta_groups: external)
+  UI.success("Added #{version} (#{number}) to external groups: #{names.join(', ')}")
+rescue FastlaneCore::Interface::FastlaneError
+  raise
+rescue StandardError => e
+  UI.user_error!("Internal testers have #{version} (#{number}), but external distribution failed: #{e.message}. " \
+                 "Fix it (Beta App Review needs contact details in TestFlight > Test Information), then rerun " \
+                 "`bundle exec fastlane beta distribute_build:#{number}`.")
+end
+
+# Sends a build that is already on App Store Connect to the tester groups,
+# for a rerun after the upload worked but distribution didn't. No checks, no
+# archive, no upload.
+def distribute_uploaded_build(app, number, notes, groups)
+  matches = Spaceship::ConnectAPI::Build.all(app_id: app.id, build_number: number, platform: "IOS")
+  UI.user_error!("No build #{number} on App Store Connect. Only an uploaded build can be distributed.") if matches.empty?
+  UI.user_error!("Build #{number} exists in several versions (#{matches.map(&:app_version).uniq.join(', ')})") if matches.map(&:app_version).uniq.size > 1
+  version = matches.first.app_version
+  UI.header("Distribute You're Flocked #{version} (#{number}); no build, no upload")
+  upload_to_testflight(
+    distribute_only: true,
+    app_identifier: BUNDLE_ID,
+    app_version: version,
+    build_number: number,
+    changelog: notes,
+    groups: groups[:internal].empty? ? nil : groups[:internal],
+    distribute_external: false,
+    submit_beta_review: false,
+    uses_non_exempt_encryption: false,
+    wait_processing_timeout_duration: 3600
+  )
+  UI.success("Build #{number} is on TestFlight for internal testers.")
+  distribute_externally(app, version, number, groups[:external])
+  write_step_summary(distribution_summary(version, number, groups))
 end
 
 def development_certificate_ids
@@ -431,8 +519,7 @@ def check_simulators_idle(config)
                  "Let them finish, or pass allow_simulator_shutdown:true.")
 end
 
-# A simulator only the store lane uses, so the downloaded region pack stays
-# between runs and no other simulator is touched. Never opens Simulator.app.
+# The newest-runtime simulator with this name, for the unit tests.
 def simulator_id(name)
   devices = JSON.parse(`xcrun simctl list devices available --json`).fetch("devices")
   candidates = devices.flat_map do |runtime, list|
@@ -446,6 +533,8 @@ def simulator_id(name)
   best.last
 end
 
+# A simulator only the store lane uses, so the downloaded region pack stays
+# between runs and no other simulator is touched. Never opens Simulator.app.
 def ensure_store_simulator(sim)
   name = sim.fetch("name")
   listing = JSON.parse(`xcrun simctl list devices available --json`)

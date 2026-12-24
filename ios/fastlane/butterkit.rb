@@ -4,13 +4,17 @@
 # not running, and a launched app takes keyboard focus. So `start` refuses to
 # spawn the bridge unless ButterKit is already running.
 
+require "fileutils"
 require "json"
-require "open3"
 require "timeout"
 
 class ButterKit
   BRIDGE = "/Applications/ButterKit.app/Contents/MacOS/butterkit-mcp".freeze
   PROTOCOL_VERSION = "2025-06-18".freeze
+  # The bridge's stderr goes to a file, so a chatty bridge can't fill a pipe
+  # nobody reads and stall.
+  LOG_DIR = File.expand_path("../_release/logs", __dir__)
+  CLOSE_GRACE_SECONDS = 5
 
   class Error < StandardError; end
 
@@ -24,16 +28,23 @@ class ButterKit
       raise Error, "ButterKit is not running. Open it yourself first; the lane won't launch it, " \
                    "because a launched app takes keyboard focus."
     end
-    bridge = new
+    bridge = nil
     begin
+      bridge = new
       yield bridge
     ensure
-      bridge.close
+      bridge&.close
     end
   end
 
   def initialize
-    @stdin, @stdout, @stderr, @wait = Open3.popen3(BRIDGE)
+    FileUtils.mkdir_p(LOG_DIR)
+    @log_path = File.join(LOG_DIR, "butterkit-bridge.log")
+    child_in, @stdin = IO.pipe
+    @stdout, child_out = IO.pipe
+    @pid = Process.spawn(BRIDGE, in: child_in, out: child_out, err: [@log_path, "a"])
+    child_in.close
+    child_out.close
     @next_id = 0
     request("initialize", {
       protocolVersion: PROTOCOL_VERSION,
@@ -68,16 +79,44 @@ class ButterKit
     image && image["data"].unpack1("m")
   end
 
+  # Closing stdin asks the bridge to exit. If it hasn't within the grace
+  # period it gets TERM, then KILL, and is always reaped.
   def close
+    return if @pid.nil?
+
     @stdin.close unless @stdin.closed?
-    Timeout.timeout(5) { @wait.value }
-  rescue Timeout::Error
-    Process.kill("TERM", @wait.pid)
-  rescue Errno::ESRCH, IOError
-    nil
+    @stdout.close unless @stdout.closed?
+    return @pid = nil if wait_for_exit(CLOSE_GRACE_SECONDS)
+
+    signal("TERM")
+    return @pid = nil if wait_for_exit(CLOSE_GRACE_SECONDS)
+
+    signal("KILL")
+    Process.wait(@pid)
+    @pid = nil
+  rescue Errno::ECHILD
+    @pid = nil
   end
 
   private
+
+  def wait_for_exit(seconds)
+    deadline = Time.now + seconds
+    loop do
+      return true if Process.wait(@pid, Process::WNOHANG)
+      return false if Time.now >= deadline
+
+      sleep(0.1)
+    end
+  rescue Errno::ECHILD
+    true
+  end
+
+  def signal(name)
+    Process.kill(name, @pid)
+  rescue Errno::ESRCH
+    nil
+  end
 
   def notify(method, params = nil)
     message = { jsonrpc: "2.0", method: method }
@@ -98,7 +137,7 @@ class ButterKit
       next unless ready
 
       line = @stdout.gets
-      raise Error, "ButterKit's bridge closed the connection: #{@stderr.read_nonblock(4096, exception: false)}" if line.nil?
+      raise Error, "ButterKit's bridge closed the connection. Its log: #{@log_path}" if line.nil?
 
       message = begin
         JSON.parse(line)

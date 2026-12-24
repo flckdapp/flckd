@@ -1,6 +1,7 @@
-# actionlint doesn't know the GitHub-hosted xcode-27 image label yet
-# (actions/runner-images#15397), so list it here to keep the runner-label
-# check on for everything else.
+# xcode-27 is a GitHub-hosted runner label (actions/runner-images#15397:
+# "Use the `xcode-27` or `xcode-27-xlarge` runner label"), not a self-hosted
+# one. actionlint 1.7.12 doesn't know it yet, and this list is the only way to
+# teach it a label, so the runner-label check stays on for everything else.
 self-hosted-runner:
   labels:
     - xcode-27
