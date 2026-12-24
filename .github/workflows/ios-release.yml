@@ -90,8 +90,9 @@ jobs:
           path: ios/_phonon
           key: phonon-${{ hashFiles('scripts/voice-model/fetch_phonon.py') }}
 
-      - name: Fetch the Phonon model
-        if: steps.phonon.outputs.cache-hit != 'true'
+      - name: Fetch and verify the Phonon model
+        # Always runs: it re-hashes a cached archive against the pinned
+        # SHA-256 and extracts it fresh, so a tampered cache fails here.
         run: uv run scripts/voice-model/fetch_phonon.py
 
       - name: Install XcodeGen
