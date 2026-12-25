@@ -1,6 +1,6 @@
 # Privacy Policy — FLCKD (You're Flocked)
 
-**Last updated:** 2026-12-05
+**Last updated:** 2026-12-23
 
 FLCKD warns you when you're near surveillance cameras. This document
 describes what the code actually does, including the parts that aren't
@@ -239,7 +239,7 @@ enforces that.
 | **DeFlock CDN**<br>`cdn.deflock.me` | The public camera index, then the 20-degree ALPR data tile or tiles that intersect the grid cell being loaded. A tile name reveals a coarse area, not an exact position. | While the app is open: when a cell is loaded and its tile is missing or out of date |
 | **OpenStreetMap Overpass**<br>`overpass.deflock.org`, then `overpass-api.de` if that fails | A fallback only. One whole-degree grid cell, as four integers: for speed cameras until you have downloaded a routing region, and for every camera type while the DeFlock CDN is unavailable. The cell is fixed to the global degree grid, not to you: every phone in the same cell sends the same bytes. The query is sent in the request body, not the URL. | Only in those two cases, the first time you are in a cell or within the fetch radius (5 km by default) of one, view one on the map (the phone's or the car's), or plan a route through one; then not again for that cell for a day. Never if you have a region and DeFlock is up |
 | **Apple (MapKit)** | Map tiles for the area you're viewing. When you type a search, on the phone or on the CarPlay screen, the text you type plus, once the app has a location fix, a 50 km square centred on where you are; when you pick a result, which result you picked. For a nearby search (Gas, Food, Coffee, Parking, EV Charging), the category's name, as if typed, plus a square from 4 to 30 km across centred on where you are. | While the map, the route search or the navigation screen is open, and when you search or pick a nearby category, on the phone or on the CarPlay screen |
-| **Tile server**<br>default `tiles.flckd.app` (a Cloudflare R2 bucket), configurable | The catalog, which region pack you're downloading, and the national speed-camera file, which is the same for everyone. Nothing about your position. | When you open Offline Routing in Settings, and while a region download is running. Once you have downloaded a region, also once a day when the app opens, to check for updates; with "Update Automatically" on (the default), newer regions download on Wi-Fi and a newer speed-camera file on any network. |
+| **Tile server**<br>default `tiles.flckd.app` (a Cloudflare R2 bucket), configurable | The catalog, which region pack you're downloading, and the national speed-camera file, which is the same for everyone. Nothing about your position. | When you open Offline Routing (in Settings, from the route planner, or from the first-run screen), and while a region download is running. Once you have downloaded a region, also once a day when the app opens, to check for updates; with "Update Automatically" on (the default), newer regions download on Wi-Fi and a newer speed-camera file on any network. |
 | **ALPRWatch**<br>`alprwatch.org` | Nothing about you. A static file download. | Only if you switch on "Show Suspected Locations", which is off by default |
 
 Route planning itself makes no network request: the engine runs on the
@@ -268,6 +268,7 @@ your browser and send nothing unless you tap them.
 | "View on OpenStreetMap" | The ID of the camera you were looking at, plus your IP |
 | "View on DeFlock" | The ID of the camera you were looking at, plus your IP |
 | OSM wiki, Atlas of Surveillance, DeFlock source (Settings) | That someone visited, plus your IP |
+| "Camera and road data © OpenStreetMap contributors" (Settings) | That someone visited openstreetmap.org/copyright, plus your IP |
 
 The first two reveal which camera you inspected, which is a hint about where
 you are. They're there because verifying and correcting map data is useful,
@@ -408,6 +409,29 @@ The app asks for background location so it can warn you before you pass a
 camera rather than after. If you grant "While Using" instead, the map and
 route planner still work, but background alerts won't.
 
+The first time you open the app on the phone, a first-run screen explains
+this before iOS asks anything. iOS asks only when you tap Continue on it, a
+tap for each question: "While Using", then "Always", then notifications.
+If you choose "Allow Once", iOS forgets the answer once you stop using the
+app, and the app asks again the next time it starts.
+
+Until you allow location on that screen the app doesn't know where you are,
+so it fetches no camera data for where you are. Once you allow it, camera
+data for your area is fetched as the table above describes, whether or not
+you have finished the screen. The phone's map isn't loaded until the screen
+is finished.
+
+Two things can be fetched from that screen whatever you answer about
+location. If you tap Choose a Region on it, Offline Routing opens and
+fetches the catalog. And if you download a region there, the national
+speed-camera file comes with it; it is the same file for everyone. Neither
+uses your location, and what the tile server learns from them is in the
+table above.
+
+A CarPlay screen is separate from that screen. Connected before you have
+finished it, the car shows its own map and loads camera data for the area
+on it, as it does at any other time.
+
 Turn-by-turn guidance reads the same stream. While a trip is running, or
 while the app's map is on a CarPlay screen, the app asks for a fix every
 10 m instead of every 25 m and stops iOS from pausing updates at a
@@ -419,7 +443,9 @@ was. Once no trip is running and CarPlay has disconnected, it puts every
 setting back. The fixes stay on the phone either way.
 
 **Notifications.** Used only to deliver proximity alerts, sent locally by
-your phone. There's no push server.
+your phone. There's no push server. There are no alerts without location,
+so the app asks for notifications by itself only while location is
+allowed; Settings has a button that asks at any time.
 
 ---
 
@@ -482,7 +508,7 @@ Runtime service URLs in the results are covered by the table above or by
 network requests.
 
 Any build output under `ios/` holds the checked-out packages and will swamp
-that list — this built tree (with `_dd`) answers with 2,011 lines instead of the 31 tracked
+that list — this built tree (with `_dd`) answers with 2,011 lines instead of the 32 tracked
 source lines, two of which are a test's made-up server address. Those counts depend on resolved package sources. Skip
 it with `--exclude-dir`, naming whichever derived-data directory you have
 (`_dd` is what the commands below use, `_build` and `DerivedData` are the

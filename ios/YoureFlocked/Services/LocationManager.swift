@@ -86,13 +86,13 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private var hasRequestedAlways: Bool = false
 
-    /// Whether the app may show a location permission prompt: only once the
-    /// phone's window has appeared (`allowPrompts()`). CarPlay can launch
-    /// the app with the phone locked and that window never built, and no
-    /// documentation says where iOS shows a prompt then; the Always upgrade
-    /// in particular is shown once ever, so it must not be spent on a
-    /// locked phone nobody is looking at. An existing grant still starts
-    /// tracking at once.
+    /// Whether the app may show a location permission prompt without being
+    /// asked to: only once the phone's tabs have appeared (`allowPrompts()`),
+    /// which is after the first-run screen. CarPlay can launch the app with
+    /// the phone locked and that window never built, and no documentation
+    /// says where iOS shows a prompt then; the Always upgrade in particular
+    /// is shown once ever, so it must not be spent on a locked phone nobody
+    /// is looking at. An existing grant still starts tracking at once.
     @ObservationIgnored private(set) var promptsAllowed = false
 
     /// Whether some screen asked for heading updates, so leaving navigation
@@ -108,6 +108,9 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         let storedAlertRadius = UserDefaults.standard.double(forKey: Self.alertRadiusKey)
         if storedAlertRadius > 0 { alertRadius = storedAlertRadius }
         manager.delegate = self
+        // Known from the first read, not only after the delegate's first
+        // callback: the first-run screen is shown or skipped on it at launch.
+        authorizationStatus = manager.authorizationStatus
         preciseLocation = manager.accuracyAuthorization == .fullAccuracy
         manager.desiredAccuracy = desiredAccuracy
         manager.distanceFilter = distanceFilter
@@ -117,13 +120,36 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
 
     // MARK: - Authorization
 
-    /// Called by the phone's window when it appears.
+    /// Called by the phone's tabs when they appear.
     func allowPrompts() {
         promptsAllowed = true
     }
 
+    /// The first-run screen's first request, made by the tap on its
+    /// Continue button. Not followed by the Always request: that waits for
+    /// a tap of its own (`requestAlwaysUpgrade()`).
+    func requestWhenInUse() {
+        authorizationStatus = manager.authorizationStatus
+        guard authorizationStatus == .notDetermined else { return }
+        manager.requestWhenInUseAuthorization()
+    }
+
+    /// The first-run screen's second request. iOS shows this prompt once
+    /// ever, and not at all after Allow Once, so it is asked for only after
+    /// the screen has said what Always is for.
+    func requestAlwaysUpgrade() {
+        authorizationStatus = manager.authorizationStatus
+        guard authorizationStatus == .authorizedWhenInUse else { return }
+        hasRequestedAlways = true
+        manager.requestAlwaysAuthorization()
+    }
+
     /// Asks for When In Use if never asked, then for Always. Does nothing
-    /// until the phone's window has allowed prompts.
+    /// until the phone's tabs have allowed prompts. After the first-run
+    /// screen the first request only has something to ask when iOS reports
+    /// "not asked" again: Allow Once on an earlier launch, or reset
+    /// permissions. The Always request is made on every launch while
+    /// access is While Using; iOS ignores it once that prompt has been shown.
     func requestAuthorizationIfNeeded() {
         authorizationStatus = manager.authorizationStatus
         guard promptsAllowed else { return }

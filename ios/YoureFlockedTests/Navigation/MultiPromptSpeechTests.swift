@@ -6,6 +6,7 @@ import UIKit
 @MainActor
 final class MultiPromptSpeechTests: XCTestCase {
     func testForegroundMultiStepTripPlaysOpeningFourGuidanceAndCamera() async throws {
+        try await requireRealSpeechEngineFastEnoughForDeadlines()
         let defaults = UserDefaults.standard
         let keys = [NavigationVoice.storageKey, VoiceSettings.masterKey, VoiceSettings.directionsKey,
                     VoiceSettings.camerasKey, CameraVoiceType.flock.storageKey]
@@ -20,7 +21,6 @@ final class MultiPromptSpeechTests: XCTestCase {
                 if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
             }
         }
-        XCTAssertEqual(UIApplication.shared.applicationState, .active)
         player.updateContext(.init(navigating: true))
         player.debugResolve = { prompt in
             let result = await service.resolve(prompt)

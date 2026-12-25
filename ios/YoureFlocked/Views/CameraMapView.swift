@@ -23,6 +23,7 @@ struct CameraMapView: View {
     @Environment(LocationManager.self) private var locationManager
     @Environment(CameraStore.self) private var cameraStore
     @Environment(NotificationManager.self) private var notificationManager
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(LiveActivityManager.self) private var liveActivityManager
     @Environment(\.modelContext) private var modelContext
 
@@ -50,6 +51,11 @@ struct CameraMapView: View {
     @AppStorage(CameraTypeFilter.alprOnlyKey) private var showALPROnly: Bool = false
     @AppStorage(CameraTypeFilter.speedKey) private var showSpeedCameras: Bool = true
     @AppStorage(CameraTypeFilter.genericKey) private var showGenericCameras: Bool = true
+
+    private var asksForNotifications: Bool {
+        NotificationPromptPolicy.mapAsks(
+            location: locationManager.authorizationStatus, appInFront: scenePhase == .active)
+    }
 
     var body: some View {
         ZStack {
@@ -106,10 +112,17 @@ struct CameraMapView: View {
             locationManager.stopHeading()
         }
         .task {
-            _ = await notificationManager.requestAuthorization()
             // The camera cache and its write-through are loaded once per
             // process by `AppLaunchWork`, for this window or CarPlay.
             await loadSuspectedLocations()
+        }
+        // Notifications are for camera alerts, so they are asked for only
+        // while location is allowed and the app is in front: when the map
+        // opens, and on coming back after turning location on in Settings
+        // (`NotificationPromptPolicy`). Answered before, this asks nothing.
+        .task(id: asksForNotifications) {
+            guard asksForNotifications else { return }
+            _ = await notificationManager.requestAuthorization()
         }
         .onChange(of: showSuspectedLocations) { _, isOn in
             if isOn {
@@ -178,8 +191,7 @@ struct CameraMapView: View {
                 Annotation(camera.displayName, coordinate: camera.coordinate) {
                     CameraMarkerView(
                         camera: camera,
-                        rotation: rotationModel,
-                        isPending: cameraStore.isPending(camera)
+                        rotation: rotationModel
                     )
                     .onTapGesture {
                         viewModel.selectCamera(camera)
@@ -690,7 +702,6 @@ struct CameraMarkerView: View {
     /// Live map heading source. Only this small view observes it, so
     /// continuous rotation never re-renders the whole map hierarchy.
     var rotation: MapRotationModel? = nil
-    var isPending: Bool = false
     private let coneRadius: CGFloat = 44
 
     var body: some View {
@@ -724,15 +735,9 @@ struct CameraMarkerView: View {
                     .fill(.white)
                     .frame(width: 18, height: 18)
                     .shadow(color: .black.opacity(0.2), radius: 2, x: 0, y: 1)
-                if isPending {
-                    Circle()
-                        .strokeBorder(markerColor, style: StrokeStyle(lineWidth: 3, dash: [4, 3]))
-                        .frame(width: 14, height: 14)
-                } else {
-                    Circle()
-                        .fill(markerColor)
-                        .frame(width: 14, height: 14)
-                }
+                Circle()
+                    .fill(markerColor)
+                    .frame(width: 14, height: 14)
             }
         }
     }

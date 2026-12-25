@@ -72,30 +72,6 @@ final class CachedCamera {
         self.profileID = nil
     }
 
-    init(
-        pending profile: CameraProfile,
-        latitude: Double,
-        longitude: Double,
-        direction: Double?,
-        notes: String?
-    ) {
-        self.osmID = -Int64(Date().timeIntervalSince1970 * 1000)
-        self.latitude = latitude
-        self.longitude = longitude
-        self.surveillanceType = profile.tags["surveillance:type"] ?? "camera"
-        self.manufacturer = profile.tags["manufacturer"]
-        self.operatorName = profile.tags["operator"]
-        self.direction = direction
-        self.cameraMount = profile.tags["camera:mount"]
-        self.surveillanceZone = profile.tags["surveillance:zone"]
-        self.tagsJSON = try? JSONEncoder().encode(profile.tags)
-        self.lastFetched = Date()
-        self.isUserSubmitted = true
-        self.isPendingUpload = true
-        self.userNotes = notes
-        self.profileID = profile.id
-    }
-
     /// Convert back to a SurveillanceCamera value type for use in views
     func toSurveillanceCamera() -> SurveillanceCamera {
         var tags: [String: String] = [:]

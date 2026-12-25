@@ -474,13 +474,6 @@ struct SettingsView: View {
 
             LabeledContent("Offline Tile Cache", value: cdnCacheSummary)
 
-            if cameraStore.pendingCount > 0 {
-                LabeledContent("Pending Uploads") {
-                    Text("\(cameraStore.pendingCount)")
-                        .foregroundStyle(.orange)
-                }
-            }
-
             Button("Clear Camera Data", role: .destructive) {
                 showClearCacheConfirmation = true
             }
@@ -595,7 +588,8 @@ struct SettingsView: View {
             Text("About")
         } footer: {
             VStack(spacing: 4) {
-                Text("Camera data from OpenStreetMap contributors.")
+                Link("Camera and road data \u{00A9} OpenStreetMap contributors",
+                     destination: URL(string: "https://www.openstreetmap.org/copyright")!)
                 Text("This app does not collect or transmit personal data.")
             }
             .font(.caption)
@@ -608,22 +602,22 @@ struct SettingsView: View {
     private var licencesView: some View {
         Form {
             Section {
-                licenceRow(
-                    "valhalla-mobile",
-                    licence: "MIT",
-                    detail: "The routing engine. Plans every route on this device.",
-                    url: URL(string: "https://github.com/rallista/valhalla-mobile")!
-                )
-
-                licenceRow(
-                    "Ferrostar",
-                    licence: "BSD-3-Clause",
-                    detail: "Turn-by-turn guidance. Bundles Mozilla\u{2019}s UniFFI runtime, which is MPL-2.0.",
-                    url: URL(string: "https://github.com/stadiamaps/ferrostar")!
-                )
-
+                licenceTextRow("valhalla-mobile", licence: "MIT",
+                               detail: "The routing engine. Plans every route on this device.", resource: "valhalla")
+                licenceTextRow("Routing engine libraries", licence: "BSD, Apache-2.0, MIT, BSL-1.0",
+                               detail: "protobuf, Abseil, LZ4, Boost, RapidJSON and others compiled into the routing engine.",
+                               resource: "valhalla-libraries")
+                licenceTextRow("Ferrostar", licence: "BSD-3-Clause",
+                               detail: "Turn-by-turn guidance. Bundles Mozilla\u{2019}s UniFFI runtime, which is MPL-2.0.",
+                               resource: "ferrostar")
+                licenceTextRow("Ferrostar Rust crates", licence: "MIT, Apache-2.0, MPL-2.0, others",
+                               detail: "The Rust libraries compiled into Ferrostar.", resource: "ferrostar-crates")
+                licenceTextRow("Swift packages", licence: "MIT, BSD-2-Clause",
+                               detail: "AnyCodable, Light-Swift-Untar and the Valhalla model types.", resource: "swift-packages")
                 licenceTextRow("xn-ptts", licence: "MIT OR Apache-2.0",
                                detail: "On-device speech runtime. No server is used.", resource: "xn-ptts")
+                licenceTextRow("Phonon Rust crates", licence: "MIT, Apache-2.0, others",
+                               detail: "The Rust libraries compiled into the speech runtime.", resource: "phonon-crates")
             } footer: {
                 Text("None of these libraries talks to a server in this app.")
             }
@@ -659,34 +653,6 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        }
-    }
-
-    private func licenceRow(
-        _ name: String,
-        licence: String,
-        detail: String,
-        url: URL
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline) {
-                Link(destination: url) {
-                    HStack(spacing: 4) {
-                        Text(name)
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption2)
-                    }
-                }
-                Spacer()
-                Text(licence)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-
-            Text(detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

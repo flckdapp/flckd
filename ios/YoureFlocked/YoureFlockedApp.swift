@@ -64,12 +64,23 @@ struct YoureFlockedApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var showSplash = true
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw: String = AppAppearance.system.rawValue
+    @AppStorage(OnboardingProgress.storageKey) private var onboardingProgressRaw: Int = OnboardingProgress.notStarted.rawValue
 
     /// Owned by `AppServices`, not this struct, so other scenes reach the same
     /// instances. Only the phone's window is injected from here.
     private let services = AppServices.shared
 
     init() {
+        // Decided once per launch, before any window is drawn, from the
+        // permission iOS reports now: someone who granted location on an
+        // earlier build never sees the first-run screen (`OnboardingGate`).
+        let defaults = UserDefaults.standard
+        let stored = OnboardingProgress.stored(defaults.integer(forKey: OnboardingProgress.storageKey))
+        let decision = OnboardingGate.decide(
+            stored: stored, authorization: services.locationManager.authorizationStatus)
+        if decision.progress != stored {
+            defaults.set(decision.progress.rawValue, forKey: OnboardingProgress.storageKey)
+        }
         #if DEBUG
         // `services` is initialised above, so "AppServices.init" logs first
         // when the App builds the graph.
@@ -78,19 +89,42 @@ struct YoureFlockedApp: App {
         #endif
     }
 
-    /// The phone's window: the tabs, with the splash over them at launch.
+    /// True from first launch until the first-run screen's last button.
+    private var showsOnboarding: Bool {
+        OnboardingProgress.stored(onboardingProgressRaw) == .started
+    }
+
+    /// The phone's window: the tabs, or the first-run screen in their place
+    /// until it is finished, with the splash over either at launch.
+    ///
+    /// The tabs are not built under the first-run screen. They are what ask
+    /// for location and notifications and load the map, and none of that
+    /// may happen before the screen has explained it.
     private var phoneRoot: some View {
         ZStack {
-            ContentView()
-                .environment(services.locationManager)
+            if showsOnboarding {
+                OnboardingView(
+                    locationManager: services.locationManager,
+                    notificationManager: services.notificationManager
+                ) {
+                    onboardingProgressRaw = OnboardingProgress.finished.rawValue
+                }
                 .environment(services.cameraStore)
-                .environment(services.notificationManager)
-                .environment(services.liveActivityManager)
-                .environment(services.proximityEngine)
-                .environment(services.navigationController)
                 .environment(services.offlineUpdater)
-                .environment(services.proximityMonitor)
-                .environment(services.tripPlanner)
+                .transition(.opacity)
+            } else {
+                ContentView()
+                    .environment(services.locationManager)
+                    .environment(services.cameraStore)
+                    .environment(services.notificationManager)
+                    .environment(services.liveActivityManager)
+                    .environment(services.proximityEngine)
+                    .environment(services.navigationController)
+                    .environment(services.offlineUpdater)
+                    .environment(services.proximityMonitor)
+                    .environment(services.tripPlanner)
+                    .transition(.opacity)
+            }
 
             if showSplash {
                 SplashView()
@@ -98,7 +132,9 @@ struct YoureFlockedApp: App {
                     .zIndex(1)
             }
         }
-        .preferredColorScheme(AppAppearance.stored(appearanceRaw).colorScheme)
+        .animation(.easeOut(duration: 0.35), value: showsOnboarding)
+        // The first-run screen is slate whatever the Theme setting says.
+        .preferredColorScheme(showsOnboarding ? .dark : AppAppearance.stored(appearanceRaw).colorScheme)
         // The camera cache is `AppServices`', so a CarPlay launch can load
         // it without this window.
         .modifier(CameraCacheContainer(container: services.cameraCache))

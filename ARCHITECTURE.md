@@ -12,11 +12,10 @@ main decisions were made the way they were.
 
 **You're Flocked** warns you when you're near ALPR (automated licence plate
 reader) cameras and other surveillance devices. Camera locations come from
-OpenStreetMap. The app does five things:
+OpenStreetMap. The app does four things:
 
 - warns you when you enter a camera's detection zone
 - shows surveillance cameras on a live map
-- lets you add cameras you find to OpenStreetMap
 - plans routes that pass fewer cameras, on the device
 - gives turn-by-turn directions along that route, and replans around cameras
   if you leave it
@@ -53,7 +52,7 @@ reads. Use **FLCKD** only where space is tight. Swift types use
 ios/          the iOS app
 server/       tile build and distribution service for on-device routing
 docs/         design notes
-.github/      workflow that publishes the server's builder image to GHCR
+.github/      workflows: iOS checks, TestFlight releases, the server's builder image
 android/      empty, planned
 ```
 
@@ -96,13 +95,15 @@ ios/
     Views/
       CameraMapView.swift           the main map
       CameraDetailView.swift        camera info sheet
-      AddCameraView.swift           report a new camera
       RouteView.swift               route planner screen, drawn from TripPlanner
       OfflineRoutingView.swift      tile server and region pack settings
       SettingsView.swift            settings, with Voice and Camera Data sub-pages
       ProximityBannerView.swift     the in-app proximity warning
       OfflineUpdateBanner.swift     "update available" / "updated" notice
       SplashView.swift                launch screen
+      Onboarding/
+        OnboardingView.swift          the first-run screen's four pages
+        OnboardingStyle.swift         its colours, page frame and controls
       RoutingDebugOverlay.swift       debug only: the routing latency HUD
       Navigation/
         NavigationView.swift          the driving screen: map, turn card, controls, arrival card
@@ -118,6 +119,7 @@ ios/
     ViewModels/
       MapViewModel.swift            map state, filtering, proximity coordination
       CameraStore.swift             central data store
+      OnboardingModel.swift         the first-run screen's page and its three permission prompts
     Services/
       AppServices.swift             the app's services, built once per process and shared by every scene
       ProximityMonitor.swift        runs proximity detection on every location fix, with or without a view
@@ -127,8 +129,10 @@ ios/
       OverpassService.swift         fallback camera lookups by grid cell, with retry
       DeFlockCDNService.swift       bulk ALPR tiles from DeFlock's CDN
       LocationManager.swift         location handling and distance checks
+      Onboarding.swift              pure first-run rules: whether to show it, and the location page's stage
       ProximityAlertEngine.swift    proximity warnings: hysteresis, cooldown, trip tally
       NotificationManager.swift     local notifications
+      NotificationPromptPolicy.swift  when the map asks for notifications with no tap
       ValhallaRoutingService.swift  request building, avoidance, scoring
       LocalValhallaEngine.swift     the embedded Valhalla engine
       TilePackService.swift         manifest, pack and speed-camera file download, RegionStore
@@ -176,9 +180,10 @@ ios/
       Info.plist, entitlements, assets   Info.plist holds the scene manifest (phone and CarPlay)
       VoicePrompts/{male,female}/     generic recorded prompts; one folder reference preserves both voices
       PromptText.json                 every clip's sentence, for live speech
-      Licences/                       full licence texts for Phonon 31m and xn-ptts
+      Licences/                       full licence texts for the bundled libraries and the Phonon model, including the Rust crates in Ferrostar and Phonon
   YoureFlockedWidgets/              widget and Live Activity target
   YoureFlockedUITests/              gitignored; contains real coordinates
+  fastlane/                         release lanes; see docs/releasing.md
 ```
 
 The `.xcodeproj` is generated and isn't in git. Edit `project.yml`, then run
@@ -360,6 +365,99 @@ It used to be simply the nearest, so a camera just passed, or one on a side
 street, held back the warning for the next camera on the road until that
 one was nearer: with cameras 300 m apart, about 150 m away instead of at the
 200 m radius. Half the cameras in a dense area have another within 200 m.
+
+### The first-run screen asks for location
+
+The app used to ask for location, then "Always", then notifications as soon
+as its window appeared, with nothing said first. Now a first-run screen
+comes before the tabs, shown once (`OnboardingView`): what the app does, why
+it wants location and "Always", the routing region download, and a safety
+and data-accuracy notice.
+
+The tabs are not built under it. They are what ask for permissions at
+launch and load the phone's map, so nothing prompts before a tap on the
+location page's Continue, and the phone's map isn't loaded until the screen
+is finished. The services under the tabs are running all the same
+(`AppServices`), so three things can still be fetched while the screen is
+up:
+
+- camera data for the area around the phone, from the first fix, which
+  comes as soon as location is allowed on the location page, not when the
+  screen is finished (`ProximityMonitor`);
+- the tile server's catalog, when the region page opens `OfflineRoutingView`,
+  and, if a region is downloaded there, the pack and the national
+  speed-camera file with it, whatever was answered about location;
+- whatever a connected CarPlay screen asks for. Its scene is separate: it
+  shows its own map and loads cameras for the area on it.
+
+The location page follows Apple's rule for a screen shown before a
+permission alert: one button, "Continue", which opens the system prompt,
+and no way round it. It asks three times, a tap each. The first tap asks
+for When In Use. If that is granted the page changes to explain "Always"
+(alerts with the phone locked or another app in front), and the second tap
+asks for the upgrade, which iOS shows once ever and not at all after Allow
+Once. The page then says what is set, and its Continue asks for
+notifications, because a notification is how an alert reaches a locked
+phone; not at all if location was refused. `OnboardingLocationStage` works
+the page out from the permission iOS reports, so it is also right after a
+trip to Settings.
+
+While iOS reports the permission as not asked, the page is the first
+question and every tap on Continue asks again, so leaving the app with the
+prompt up and coming back never reads as a refusal. (The iOS 27 simulator
+keeps the prompt on screen across that; the rule is for when it doesn't.)
+"Location
+is off" comes only from denied or restricted. Denied is also what iOS
+reports with Location Services switched off for the whole device, on an
+install that has never asked: the page then says off and asks nothing, and
+goes back to the question if Location Services is switched on again.
+
+No prompt is opened on the strength of the one before having been
+answered, because the app can't tell. Core Location reports an answer only
+if it changes the permission, and "Keep Only While Using" changes nothing.
+A prompt doesn't reliably make the scene inactive while it is up (iOS 27
+simulator: nothing, or a few milliseconds as it closes). And asking for
+notifications while the Always prompt is showing takes that prompt off the
+screen, with the notification request never returning. An earlier version
+chained the prompts on those signals and a timer, and anyone who read the
+Always prompt for more than a second and a half was left on a page whose
+button did nothing. The one thing taken as a sign now is a tap on Continue
+itself: a prompt covers the button, so a tap means no prompt is on screen.
+`OnboardingModel` takes the system as a set of closures, so these rules are
+tested with no Core Location and no clock.
+
+`OnboardingGate` decides at launch whether to show the screen, from a
+stored `OnboardingProgress` and the permission. Someone who granted location
+on a build without the screen has seen the system prompts already and goes
+straight to the map, recorded as finished. Denied and restricted are not
+proof of an earlier install (iOS reports denied on a fresh one with
+Location Services off, and restricted under a restriction), so those
+people see the screen once. Progress is `started` from first launch until
+the last button: answering the first prompt ends "not asked", and without
+that record quitting halfway would look like an earlier install and skip
+the region and safety pages.
+
+After the screen, the tabs ask at launch as before
+(`requestAuthorizationIfNeeded`). For When In Use that only has something
+to ask when iOS reports "not asked" again: Allow Once on an earlier launch,
+or reset permissions. With access at While Using it makes the Always
+request on every launch, which iOS ignores once that prompt has been shown.
+
+The map used to ask for notifications as soon as it opened, whatever the
+location answer, so someone who refused location and was spared the
+question on the first-run screen got it a moment later with no tap. It now
+asks only while location is allowed and the app is in front
+(`NotificationPromptPolicy`): when the map opens for someone who granted
+location, as before, and for someone who refused it, on coming back to the
+app after turning location on in Settings. The app being in front matters
+because the permission changes while the app is behind Settings, and asked
+then, the prompt came up over Settings. Settings' Permissions section has
+a button that asks at any time.
+
+The region page opens `OfflineRoutingView`, the same screen Settings and
+the route planner open, and nothing is fetched from the tile server until
+it is opened. The screen is slate, like the splash it follows, whatever the
+Theme setting.
 
 ### Routing runs on the device
 
@@ -1674,11 +1772,12 @@ What follows from that:
   notification authorisation, so camera notifications go out after a
   CarPlay launch. `AppServices` owns the camera cache's `ModelContainer`,
   and the phone's window is given the same one.
-- Location permission prompts wait for the phone's window
-  (`LocationManager.allowPrompts()`). Apple doesn't document where iOS
-  shows a prompt to an app the car launched on a locked phone, and the
-  Always upgrade is shown only once ever, so neither the When In Use
-  request nor the Always upgrade is made before the phone's window
+- Location permission prompts wait for the phone's window: the first-run
+  screen's Continue buttons the first time, and after that the tabs
+  appearing (`LocationManager.allowPrompts()`). Apple doesn't document
+  where iOS shows a prompt to an app the car launched on a locked phone,
+  and the Always upgrade is shown only once ever, so neither the When In
+  Use request nor the Always upgrade is made before the phone's window
   appears. A grant given earlier starts tracking as soon as the location
   manager is built. With access never asked, a CarPlay-only launch has no
   position until the app is opened on the phone.
@@ -1961,13 +2060,14 @@ places; see [AGENTS.md](AGENTS.md).
 - Live Activity on the lock screen
 - Turn-by-turn guidance on the on-device engine: banner, spoken prompts, the
   next turn on the lock screen, camera-avoiding reroutes, an arrival summary
+- CarPlay: the driving map, destination search, trip preview and Go, guidance
+  options, and a Dashboard card
 
 **Next**
 
 - Verify the SwiftData cache under real use; it's wired up, not proven
 - Measure real pack sizes with a full server build
 - App icon and launch screen polish
-- CarPlay
 
 **Later**
 
