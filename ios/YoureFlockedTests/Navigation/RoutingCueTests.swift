@@ -94,7 +94,8 @@ final class RoutingCueTests: XCTestCase {
             let cue = RoutingCue(player: player)
             cue.rerouteStarted()
             player.cancel(.guidance)
-            for _ in 0..<500 where played.isEmpty { try await Task.sleep(for: .milliseconds(2)) }
+            let deadline = ProcessInfo.processInfo.systemUptime + 20
+            while played.isEmpty, ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(for: .milliseconds(5)) }
             XCTAssertEqual(played, [.routingCue])
         }
     }

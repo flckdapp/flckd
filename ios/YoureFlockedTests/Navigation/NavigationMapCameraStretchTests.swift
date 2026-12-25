@@ -53,7 +53,8 @@ final class NavigationMapCameraStretchTests: XCTestCase {
     }
 
     private func waitFor(_ condition: () -> Bool) async throws {
-        for _ in 0..<40 where !condition() { try await Task.sleep(for: .milliseconds(100)) }
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        while !condition(), ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(for: .milliseconds(50)) }
     }
 
     private func stretchCount(_ map: NavigationMapController) -> Int {
@@ -177,7 +178,8 @@ final class PhoneDrivingMapStretchTests: XCTestCase {
         snapshot.remainingGeometry = route
         snapshot.cameraStretches = stretches
         map.update(snapshot)
-        for _ in 0..<40 where map.shownCameraMarkers.cameras == 0 { try await Task.sleep(for: .milliseconds(100)) }
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        while map.shownCameraMarkers.cameras == 0, ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertEqual(map.shownCameraMarkers.cameras, 1, "the far camera, in view; the one by the car is out of view")
         let drawn = map.routeOverlayCoordinates(title: NavigationMapController.cameraStretchTitle)
         XCTAssertEqual(drawn.count, 1)

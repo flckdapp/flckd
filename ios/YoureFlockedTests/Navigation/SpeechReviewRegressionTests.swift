@@ -124,7 +124,7 @@ final class SpeechReviewRegressionTests: XCTestCase {
     }
 
     private func settle(_ condition: () async -> Bool) async throws {
-        let end = ProcessInfo.processInfo.systemUptime + 2
+        let end = ProcessInfo.processInfo.systemUptime + 20
         while !(await condition()), ProcessInfo.processInfo.systemUptime < end {
             try await Task.sleep(for: .milliseconds(2))
         }

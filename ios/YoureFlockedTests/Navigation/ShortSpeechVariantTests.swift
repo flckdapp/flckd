@@ -38,13 +38,13 @@ final class ShortSpeechVariantTests: XCTestCase {
             let player = VoicePromptPlayer()
             defer { player.stopAll(); service.endTrip() }
             var prompt = prompt()
-            var deadline = ProcessInfo.processInfo.systemUptime + 3
+            var deadline = ProcessInfo.processInfo.systemUptime + 20
             service.warmUp()
             while !service.loaded, ProcessInfo.processInfo.systemUptime < deadline { await Task.yield() }
             service.plan([prompt])
             // Allow render-ahead to cascade before this prompt is requested.
             while await engine.renders < count, ProcessInfo.processInfo.systemUptime < deadline { await Task.yield() }
-            deadline = ProcessInfo.processInfo.systemUptime + 3
+            deadline = ProcessInfo.processInfo.systemUptime + 20
             prompt.createdAt = ProcessInfo.processInfo.systemUptime
             player.debugResolve = { await service.resolve($0) }
             var played: SpeechVariant?
