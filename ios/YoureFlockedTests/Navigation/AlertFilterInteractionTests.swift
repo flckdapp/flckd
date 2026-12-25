@@ -114,7 +114,9 @@ final class AlertFilterInteractionTests: XCTestCase {
             engine.handleLocationUpdate(location: fix(75), heading: nil, cameraStore: store,
                 notificationManager: manager, liveActivityManager: nil, alertRadius: 200,
                 alertMode: .nearCamera, enableHaptics: false, filter: .all)
-            for _ in 0..<20 where spoken == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            // The prompt is rendered and played by an async task; wait for it, not for a fixed delay.
+            let deadline = ProcessInfo.processInfo.systemUptime + 20
+            while spoken == 0, ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(for: .milliseconds(5)) }
             XCTAssertEqual(spoken, 1)
             XCTAssertEqual(engine.activeAlert?.cameraID, camera.id)
             XCTAssertEqual(engine.tripStats.otherCount, 1)
