@@ -155,7 +155,12 @@ final class NavigationMapControllerTests: XCTestCase {
         defer { controller.stop() }
         XCTAssertFalse(controller.isDisplayLinkRunning)
 
+        // A small window: this only needs the view to enter a window, and a
+        // full-screen map makes the CI runner's paravirtual GPU render a whole
+        // screen of tiles while the test holds the main thread.
         let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 120, height: 120)
+        defer { window.rootViewController = nil; window.isHidden = true }
         window.rootViewController = controller
         window.isHidden = false
         XCTAssertEqual(controller.isDisplayLinkRunning, scene.activationState != .background)
