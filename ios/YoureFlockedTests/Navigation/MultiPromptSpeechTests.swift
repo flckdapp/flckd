@@ -6,7 +6,7 @@ import UIKit
 @MainActor
 final class MultiPromptSpeechTests: XCTestCase {
     func testForegroundMultiStepTripPlaysOpeningFourGuidanceAndCamera() async throws {
-        try requireActiveApplicationForRealSpeechEngine()
+        try await requireRealSpeechEngineFastEnoughForDeadlines()
         let defaults = UserDefaults.standard
         let keys = [NavigationVoice.storageKey, VoiceSettings.masterKey, VoiceSettings.directionsKey,
                     VoiceSettings.camerasKey, CameraVoiceType.flock.storageKey]

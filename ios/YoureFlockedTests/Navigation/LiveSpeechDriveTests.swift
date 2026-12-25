@@ -16,7 +16,7 @@ final class LiveSpeechDriveTests: XCTestCase {
         try await super.tearDown()
     }
     func testSyntheticSimulatedDriveColdOpeningNeverUsesRecordings() async throws {
-        try requireActiveApplicationForRealSpeechEngine()
+        try await requireRealSpeechEngineFastEnoughForDeadlines()
         let defaults = UserDefaults.standard
         let keys = [NavigationVoice.storageKey, VoiceSettings.masterKey, VoiceSettings.directionsKey,
                     DebugDriveSimulationSettings.speedKey, DebugDriveSimulationSettings.timeKey]
