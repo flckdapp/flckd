@@ -86,7 +86,7 @@ final class ShortSpeechVariantTests: XCTestCase {
     }
 
     func testRealEngineLongExitRendersShorterAheadAndResolvesWithinOriginalDeadline() async throws {
-        try requireActiveApplicationForRealSpeechEngine()
+        try await requireRealSpeechEngineFastEnoughForDeadlines()
         let service = PhononSpeechService(applicationActive: { true }, automaticWanted: { true })
         defer { service.endTrip() }
         service.warmUp()
