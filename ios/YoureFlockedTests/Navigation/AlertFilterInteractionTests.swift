@@ -38,7 +38,7 @@ final class AlertFilterInteractionTests: XCTestCase {
         player.stopAll()
         player.debugResolve = { _ in .init(samples: [0.1], reason: nil) }
         defer {
-            player.stopAll(); player.debugResolve = nil; player.debugPlayback = nil
+            player.stopAll(); player.debugResolve = nil; player.debugPlayback = nil; player.debugNow = nil
             for (key, value) in zip(keys, saved) {
                 if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
             }
@@ -106,6 +106,13 @@ final class AlertFilterInteractionTests: XCTestCase {
             engine.voiceContext = { .init(navigating: true) }
             let player = VoicePromptPlayer.shared
             player.updateContext(.init(navigating: true))
+            // A camera prompt expires 5 s after it was made. A hosted runner can
+            // stall the main thread for longer than that between the engine
+            // making the prompt and the player taking it, which dropped it as
+            // `cameraExpired`. This test is about the mute, not the lifetime,
+            // so the player's clock stands still at the test's start.
+            let frozenNow = ProcessInfo.processInfo.systemUptime
+            player.debugNow = { frozenNow }
             var spoken = 0
             player.debugPlayback = { _, _ in spoken += 1 }
             engine.setSpeechRoute([point(0), point(200)], cameras: store.cameras, filter: .all)
@@ -114,7 +121,9 @@ final class AlertFilterInteractionTests: XCTestCase {
             engine.handleLocationUpdate(location: fix(75), heading: nil, cameraStore: store,
                 notificationManager: manager, liveActivityManager: nil, alertRadius: 200,
                 alertMode: .nearCamera, enableHaptics: false, filter: .all)
-            for _ in 0..<20 where spoken == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            // The prompt is rendered and played by an async task; wait for it, not for a fixed delay.
+            let deadline = ProcessInfo.processInfo.systemUptime + 20
+            while spoken == 0, ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(for: .milliseconds(5)) }
             XCTAssertEqual(spoken, 1)
             XCTAssertEqual(engine.activeAlert?.cameraID, camera.id)
             XCTAssertEqual(engine.tripStats.otherCount, 1)
