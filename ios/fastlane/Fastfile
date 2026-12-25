@@ -433,6 +433,7 @@ def distribute_uploaded_build(app, number, notes, groups)
   upload_to_testflight(
     distribute_only: true,
     app_identifier: BUNDLE_ID,
+    app_platform: "ios",
     app_version: version,
     build_number: number,
     changelog: notes,
